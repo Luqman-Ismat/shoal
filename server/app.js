@@ -40,9 +40,9 @@ const AUDIT_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
 const SECURITY_HEADERS = {
   'Content-Security-Policy':
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
-    "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "object-src 'none'; base-uri 'none'; form-action 'self'; frame-src 'self'; frame-ancestors 'self'",
   'X-Content-Type-Options': 'nosniff',
-  'X-Frame-Options': 'DENY',
+  'X-Frame-Options': 'SAMEORIGIN', // the app shows itself in side panes, and nobody else may frame it
   'Referrer-Policy': 'same-origin',
 };
 
@@ -108,6 +108,7 @@ const MENTION = /(?<![\p{L}\p{N}_.@/])@([a-z0-9_.]{2,32})/giu;
  *   stunHost       address the STUN server listens on (default 0.0.0.0)
  *   iceServers     extra STUN or TURN servers handed to browsers: [{ urls, username, credential }]
  *   iceRelayOnly   browsers connect only through a TURN server, so people in a call never learn each other's address
+ *   pingsDir       folder with this server's own ping pictures (default: "pings" beside the database)
  */
 export function createApp(options = {}) {
   const config = {
@@ -135,6 +136,8 @@ export function createApp(options = {}) {
     ? fs.mkdtempSync(path.join(os.tmpdir(), 'harmonize-files-'))
     : null;
   const filesDir = options.filesDir ?? tempFilesDir ?? path.join(path.dirname(config.dbPath), 'files');
+
+  config.pingsDir = options.pingsDir ?? (config.dbPath === ':memory:' ? null : path.join(path.dirname(config.dbPath), 'pings'));
 
   const db = openDb(config.dbPath);
   let voice = null; // set once the routes it leans on exist
@@ -344,9 +347,10 @@ export function createApp(options = {}) {
   const THREAD_BRIEF = `
     SELECT r.id, r.name, r.closed, r.root_message_id AS rootMessageId,
            (SELECT COUNT(*) FROM messages tm WHERE tm.room_id = r.id) AS count,
-           (SELECT MAX(tm.created_at) FROM messages tm WHERE tm.room_id = r.id) AS lastAt
+           (SELECT MAX(tm.created_at) FROM messages tm WHERE tm.room_id = r.id) AS lastAt,
+           EXISTS (SELECT 1 FROM messages am WHERE am.id = r.answer_id AND am.room_id = r.id) AS answered
     FROM rooms r`;
-  const threadBrief = (row) => ({ id: row.id, name: row.name, closed: row.closed === 1, count: row.count, lastAt: row.lastAt });
+  const threadBrief = (row) => ({ id: row.id, name: row.name, closed: row.closed === 1, count: row.count, lastAt: row.lastAt, answered: row.answered === 1 });
 
   function reactionsFor(messageIds) {
     const byMessage = new Map();
@@ -485,7 +489,7 @@ export function createApp(options = {}) {
     return roomShape(row, acl.overrides(row));
   }
 
-  const roomView = (roomId) => ({ ...roomEvent(roomId), unread: 0, mentions: 0, direct: 0, notify: null, favourite: false });
+  const roomView = (roomId) => ({ ...roomEvent(roomId), unread: 0, mentions: 0, direct: 0, notify: null, favourite: false, topics: 0 });
 
   const spaceInfo = (spaceId) => db.get('SELECT id, name, owner_id AS ownerId FROM spaces WHERE id = ?', spaceId);
 
@@ -496,7 +500,10 @@ export function createApp(options = {}) {
            (SELECT COUNT(*) FROM messages tm WHERE tm.room_id = r.id) AS count,
            (SELECT MAX(tm.created_at) FROM messages tm WHERE tm.room_id = r.id) AS lastAt,
            ${UNREAD} AS unread, ${MENTIONED} AS mentions, ${DIRECT} AS direct,
-           EXISTS (SELECT 1 FROM thread_follows tf WHERE tf.room_id = r.id AND tf.user_id = ?) AS following
+           EXISTS (SELECT 1 FROM thread_follows tf WHERE tf.room_id = r.id AND tf.user_id = ?) AS following,
+           (SELECT am.id FROM messages am WHERE am.id = r.answer_id AND am.room_id = r.id) AS answerId,
+           (SELECT su.display_name FROM messages sm JOIN users su ON su.id = sm.author_id WHERE sm.id = r.root_message_id) AS starterName,
+           (SELECT substr(sm.body, 1, 240) FROM messages sm WHERE sm.id = r.root_message_id) AS excerpt
     FROM rooms r`;
 
   const listThreads = (userId, where, ...params) =>
@@ -558,7 +565,8 @@ export function createApp(options = {}) {
       `SELECT r.id, r.space_id AS spaceId, r.name, r.topic, r.kind, r.position, r.slow_seconds AS slowSeconds, r.category_id AS categoryId,
               ${UNREAD} AS unread, ${MENTIONED} AS mentions, ${DIRECT} AS direct,
               (SELECT level FROM notify n WHERE n.user_id = ? AND n.scope = 'room' AND n.target_id = r.id) AS notify,
-              EXISTS (SELECT 1 FROM favourites f WHERE f.user_id = ? AND f.room_id = r.id) AS favourite
+              EXISTS (SELECT 1 FROM favourites f WHERE f.user_id = ? AND f.room_id = r.id) AS favourite,
+              (SELECT COUNT(*) FROM rooms t WHERE t.parent_id = r.id) AS topics
        FROM rooms r WHERE r.space_id = ? AND r.parent_id IS NULL ORDER BY r.position, r.id`,
       ...Array(10).fill(userId), spaceId,
     ).filter((room) => has(perms.get(room.id) ?? 0, P.VIEW))
@@ -703,6 +711,8 @@ export function createApp(options = {}) {
       // Who is in each voice room, and what browsers need to reach each other.
       voice: voice.snapshot(userId),
       rtc: { stunPort: stun?.port ?? null, iceServers: config.iceServers, relayOnly: config.iceRelayOnly },
+      // This server's own pictures for pings, where its operator has put some in place.
+      pingArt: voice.pingArt(),
     };
   });
 

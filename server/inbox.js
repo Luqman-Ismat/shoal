@@ -77,6 +77,51 @@ export function registerInbox(kit) {
     return { mentions, rooms: roomContext(mentions.map((message) => message.roomId)) };
   });
 
+  // Catching up: every conversation with something new since you last read it, each with its
+  // latest few new messages, so it can be read and answered without going there. Quiet rooms
+  // stay out of it, as in the inbox: "none" lists nothing, "mentions" only what names you.
+  route('GET', '/catchup', (ctx) => {
+    const userId = ctx.user.id;
+    const level = levels(userId, visibleRoomIds(userId, { allThreads: false }));
+    const heard = [...level].filter(([, value]) => value !== 'none').map(([id]) => id).slice(0, 5000);
+    const found = [];
+    for (let at = 0; at < heard.length; at += 500) {
+      const batch = heard.slice(at, at + 500);
+      found.push(...db.allUncached(
+        `SELECT m.room_id AS roomId, COUNT(*) AS unread, MAX(m.id) AS lastId, MAX(m.created_at) AS lastAt,
+                COALESCE(SUM(m.mentions_all), 0) AS everyone,
+                COALESCE(SUM(EXISTS (SELECT 1 FROM mentions mt WHERE mt.message_id = m.id AND mt.user_id = ?)), 0) AS direct,
+                COALESCE((SELECT rs.last_read_id FROM read_state rs WHERE rs.user_id = ? AND rs.room_id = m.room_id), 0) AS readId
+         FROM messages m
+         WHERE m.room_id IN (${marks(batch)}) AND m.author_id != ?
+           AND m.id > COALESCE((SELECT rs.last_read_id FROM read_state rs WHERE rs.user_id = ? AND rs.room_id = m.room_id), 0)
+         GROUP BY m.room_id`,
+        userId, userId, ...batch, userId, userId));
+    }
+    const context = roomContext(found.map((row) => row.roomId));
+    const waiting = found
+      .map((row) => {
+        const named = level.get(row.roomId) === 'mentions';
+        const conversation = context[row.roomId].spaceId === null;
+        return { ...row, named, calls: conversation ? row.unread : row.direct + (named ? 0 : row.everyone) };
+      })
+      // Where only being named counts, a room with nothing that names you is not waiting.
+      .filter((row) => !row.named || row.direct > 0)
+      .sort((a, b) => (b.calls > 0) - (a.calls > 0) || b.lastId - a.lastId);
+    const shown = waiting.slice(0, 40);
+    const items = shown.map((row) => {
+      const only = row.named ? 'AND EXISTS (SELECT 1 FROM mentions mt WHERE mt.message_id = m.id AND mt.user_id = ?)' : '';
+      const rows = db.all(
+        `${MESSAGE_SELECT} WHERE m.room_id = ? AND m.author_id != ? AND m.id > ? ${only} ORDER BY m.id DESC LIMIT 3`,
+        row.roomId, userId, row.readId, ...(row.named ? [userId] : []));
+      return {
+        roomId: row.roomId, unread: row.named ? row.direct : row.unread, calls: row.calls, lastAt: row.lastAt,
+        messages: shapeMessages(rows).reverse(),
+      };
+    });
+    return { items, rooms: Object.fromEntries(items.map((item) => [item.roomId, context[item.roomId]])), more: waiting.length - shown.length };
+  });
+
   // -- how loudly a space or a room may call: all (every message counts), mentions (only being called on), none (quiet)
 
   const setLevel = (userId, scope, targetId, level) => {

@@ -301,6 +301,10 @@ ALTER TABLE rooms ADD COLUMN kind TEXT NOT NULL DEFAULT 'text';
 -- Everyone who could already take part may join voice and share a camera or screen (131072 + 262144).
 UPDATE spaces SET everyone_perms = everyone_perms | 393216 WHERE everyone_perms & 2;
 `,
+  // 6: topics. A thread can have one of its messages marked as the answer.
+  `
+ALTER TABLE rooms ADD COLUMN answer_id INTEGER;
+`,
 ];
 
 /**

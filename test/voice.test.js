@@ -2,6 +2,9 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
 import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { P } from '../public/perms.js';
 import { bindingResponse, startStun } from '../server/stun.js';
 import { startServer, signUp, makeSpace } from './helpers.js';
@@ -208,6 +211,94 @@ describe('voice rooms', () => {
     const log = (await owner.get(`/spaces/${space.id}/audit`)).body.entries.map((entry) => entry.action);
     for (const action of ['voice.silence', 'voice.unsilence', 'voice.disconnect']) assert.ok(log.includes(action), action);
     void h;
+  });
+
+  test('pings on a shared screen reach everyone in the call, and only there', async () => {
+    const owner = await signUp(server);
+    const guest = await signUp(server);
+    const watcher = await signUp(server);
+    const space = await makeSpace(owner, [guest, watcher]);
+    const room = await voiceRoom(owner, space.id);
+    const [a, b, w] = await Promise.all([owner.connect(), guest.connect(), watcher.connect()]);
+    await join(a, room.id);
+    await join(b, room.id);
+    const pinged = (extra = () => true) => ofType('voice.ping', extra);
+
+    // nothing to ping until a screen is shared
+    b.send({ type: 'voice.ping', to: owner.user.id, kind: 'danger', x: 0.5, y: 0.5 });
+    a.send({ type: 'voice.state', screen: true });
+    await b.waitFor(ofType('voice.update', (e) => e.participants.some((p) => p.userId === owner.user.id && p.screen && p.pings)));
+
+    b.send({ type: 'voice.ping', to: owner.user.id, kind: 'omw', x: 0.25, y: 0.123456 });
+    const seen = await a.waitFor(pinged());
+    assert.deepEqual(
+      { from: seen.from, to: seen.to, kind: seen.kind, x: seen.x, y: seen.y, roomId: seen.roomId },
+      { from: guest.user.id, to: owner.user.id, kind: 'omw', x: 0.25, y: 0.1235, roomId: room.id },
+    );
+    await b.waitFor(pinged((e) => e.kind === 'omw')); // the sender sees it land too
+
+    // what is not a ping is dropped: unknown kinds, places outside the picture, people who share nothing
+    b.send({ type: 'voice.ping', to: owner.user.id, kind: 'laugh', x: 0.5, y: 0.5 });
+    b.send({ type: 'voice.ping', to: owner.user.id, kind: 'danger', x: 1.2, y: 0.5 });
+    b.send({ type: 'voice.ping', to: owner.user.id, kind: 'danger', x: '0.5', y: 0.5 });
+    a.send({ type: 'voice.ping', to: guest.user.id, kind: 'danger', x: 0.5, y: 0.5 });
+    w.send({ type: 'voice.ping', to: owner.user.id, kind: 'danger', x: 0.5, y: 0.5 }); // not in the call
+    b.send({ type: 'voice.ping', to: owner.user.id, kind: 'missing', x: 0, y: 1 });
+    await a.waitFor(pinged((e) => e.kind === 'missing'));
+    assert.deepEqual(a.events.filter(pinged()).map((e) => e.kind), ['omw', 'missing']);
+    assert.equal(w.events.filter(pinged()).length, 0);
+
+    // the person sharing can turn pings off, and can still point at their own screen
+    a.send({ type: 'voice.state', pings: false });
+    await b.waitFor(ofType('voice.update', (e) => e.participants.some((p) => p.userId === owner.user.id && p.pings === false)));
+    b.send({ type: 'voice.ping', to: owner.user.id, kind: 'assist', x: 0.5, y: 0.5 });
+    await b.waitFor(ofType('voice.error', (e) => e.code === 'pings_off'));
+    a.send({ type: 'voice.ping', to: owner.user.id, kind: 'assist', x: 0.5, y: 0.5 });
+    await b.waitFor(pinged((e) => e.kind === 'assist' && e.from === owner.user.id));
+    a.send({ type: 'voice.state', pings: true });
+    await b.waitFor(ofType('voice.update', (e) => e.participants.some((p) => p.userId === owner.user.id && p.pings === true)));
+
+    // someone a moderator silenced cannot ping
+    assert.equal((await owner.put(`/rooms/${room.id}/voice/${guest.user.id}`, { silenced: true })).status, 200);
+    b.send({ type: 'voice.ping', to: owner.user.id, kind: 'danger', x: 0.5, y: 0.5 });
+    await b.waitFor(ofType('voice.error', (e) => e.code === 'forbidden' && /silenced/.test(e.message)));
+    assert.equal((await owner.put(`/rooms/${room.id}/voice/${guest.user.id}`, { silenced: false })).status, 200);
+
+    // a burst is cut short, with one notice
+    const before = a.events.filter(pinged((e) => e.from === guest.user.id)).length;
+    for (let i = 0; i < 12; i += 1) b.send({ type: 'voice.ping', to: owner.user.id, kind: 'danger', x: 0.5, y: 0.5 });
+    await b.waitFor(ofType('voice.error', (e) => e.code === 'slow_down'));
+    await pause(80);
+    const after = a.events.filter(pinged((e) => e.from === guest.user.id)).length;
+    assert.ok(after - before <= 6, `at most six in a burst, saw ${after - before}`);
+    assert.equal(b.events.filter(ofType('voice.error', (e) => e.code === 'slow_down')).length, 1);
+  });
+
+  test('a server can show its own pictures for pings', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'harmonize-pings-'));
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40, 7)]);
+    fs.writeFileSync(path.join(dir, 'danger.png'), png);
+    fs.writeFileSync(path.join(dir, 'omw.png'), '<svg onload="alert(1)">'); // a picture in name only
+    fs.writeFileSync(path.join(dir, 'laugh.png'), png); // not one of the four pings
+    const own = await startServer({ pingsDir: dir });
+    try {
+      const person = await signUp(own);
+      const { pingArt } = (await person.get('/me')).body;
+      assert.deepEqual(Object.keys(pingArt), ['danger']);
+      assert.match(pingArt.danger, /^\/api\/pings\/danger\?v=\w+$/);
+      const res = await fetch(`${own.base}${pingArt.danger}`, { headers: { Cookie: person.cookie } });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('content-type'), 'image/png');
+      assert.deepEqual(Buffer.from(await res.arrayBuffer()), png);
+      assert.equal((await person.get('/pings/omw')).status, 404);
+      assert.equal((await person.get('/pings/laugh')).status, 404);
+      assert.equal((await fetch(`${own.base}/api/pings/danger`)).status, 401);
+    } finally {
+      await own.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    // with no folder there are no pictures, and the drawn icons are used
+    assert.deepEqual((await (await signUp(server)).get('/me')).body.pingArt, {});
   });
 
   test('deleting a room ends its call', async () => {

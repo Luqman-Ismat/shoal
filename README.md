@@ -4,12 +4,13 @@ A small, self-hostable, open source community chat server. One Node process, one
 
 - **Spaces** for communities, each with its own **rooms** in **categories** you arrange
 - **Custom roles** with 20 permissions, a colour and an order, and **room permissions**: private rooms, read-only rooms, or any permission set role by role
-- **Threads** on any message, listed per room and never hidden for being old
-- An **inbox**: everything that calls on you, everything unread and your favourite rooms, across every space, with mark-read for a room, a space or everything
+- **Topics**: every room holds titled conversations beside its running chat. A topic stays findable, you follow only the ones you care about, and one reply can be marked as **the answer**
+- **Catch up**: the page you open on. Every conversation with something new, with its latest messages and a box to answer in, so most of it never needs opening
+- **Panes**: up to two more places open beside the main one, and a call in a pane of its own, so nothing has to be left to look at something else
 - **Notification levels** per space and per room, where "nothing" means no badge and no count at all
-- **Go to** (Ctrl or Cmd and K): type a few letters to reach any room, thread or person
+- **Go to** (Ctrl or Cmd and K): type a few letters to reach any room, topic or person
 - **Direct messages** between people who share a space, which can turn into a call
-- **Voice rooms**: drop in and talk, with camera and screen sharing, each with its own chat. Sound and picture go straight from browser to browser, encrypted, and never through the server
+- **Voice rooms**: drop in and talk, with camera and screen sharing, each with its own chat. Anyone in the call can **ping** a shared screen: hold on the picture, drag towards Danger, On my way, Assist me or Missing, and everyone sees and hears it on that spot. Sound and picture go straight from browser to browser, encrypted, and never through the server
 - **Realtime** everything over WebSocket: messages, edits, deletions, reactions, typing notices, presence
 - **Replies**, **pinned messages**, **@mentions** with their own unread count
 - **Search** in a room, a space or everywhere you can read, filtered by author, date, kind of attachment, pins and mentions
@@ -22,7 +23,7 @@ A small, self-hostable, open source community chat server. One Node process, one
 - **Moderation**: timeouts, bans, slow mode, an audit log, invite links with a use limit and an expiry you choose
 - Any emoji as a reaction, and formatting: `**bold**`, `*italic*`, `__underline__`, `~~strike~~`, `||spoiler||`, `` `code` ``, fenced code blocks, `> quotes`, `# headings`, lists and links
 - A **look editor**: colours, panels, corners, type, density and your own CSS, saved with your account
-- Works on phones, with a bottom bar that puts the inbox, rooms, Go to and people under one thumb
+- Works on phones, with a bottom bar that puts catching up, places, Go to and people under one thumb
 
 **Nothing is behind a payment.** There are no paid tiers, boosts or perks. The limits that exist (upload size, message length, people in a call) are set by whoever runs the server, for everyone alike.
 
@@ -79,13 +80,15 @@ Calls are made by the browsers themselves. Each browser sends its sound and pict
 - **Calls are for small groups.** Everyone sends to everyone, so each person's upload grows with the room. Voice is comfortable up to the default of 12 people; with cameras on, about 6. `MAX_VOICE` sets the cap. Larger rooms need a media server, which Harmonize does not have yet.
 - **People in a call can learn each other's network address**, as in any direct call. `ICE_RELAY_ONLY=1` sends everything through your TURN server instead, at the cost of its bandwidth.
 
+**Pictures for pings.** Pings are drawn with Harmonize's own icons. A server can show its own pictures instead: put files named `danger`, `omw`, `assist` and `missing`, as `.png`, `.webp` or `.gif` of at most 256 KB each, in a `pings` folder beside the database. They are picked up within a few seconds, without a restart. Use only pictures you have the right to show to the people on your server.
+
 ## Tests
 
 ```bash
 npm test
 ```
 
-The suite starts real servers on free ports with in-memory databases and covers accounts, messages, reactions, unread counts, direct messages, realtime delivery, the HTTP hardening, replies, pins, mentions, search and its filters, slow mode, profiles, uploads, moderation, roles and permissions, room permissions, categories, threads, the inbox, notification levels, favourites, room export, custom emoji, polls, link previews and the guard on what the server may fetch, voice rooms (joining, moving, permissions, moderation, passing offers) and the STUN server, and upgrading an older database. The tests never reach the internet: link previews are tried against a small site the test starts itself.
+The suite starts real servers on free ports with in-memory databases and covers accounts, messages, reactions, unread counts, direct messages, realtime delivery, the HTTP hardening, replies, pins, mentions, search and its filters, slow mode, profiles, uploads, moderation, roles and permissions, room permissions, categories, threads, topics and their answers, the inbox, catching up, notification levels, favourites, room export, custom emoji, polls, link previews and the guard on what the server may fetch, voice rooms (joining, moving, permissions, moderation, passing offers, pings and a server's own pictures for them) and the STUN server, and upgrading an older database. The tests never reach the internet: link previews are tried against a small site the test starts itself.
 
 ## How it is built
 
@@ -95,8 +98,8 @@ server/
   app.js        every API route and the WebSocket endpoint
   access.js     who may do what: reads roles and room permissions from the database
   roles.js      roles, room permissions, categories and the order of rooms
-  threads.js    threads: side conversations that hang off a message
-  inbox.js      the inbox, marking read in bulk, notification levels, favourites, room export
+  threads.js    threads (shown as topics): conversations that hang off a message, and their answers
+  inbox.js      catching up, marking read in bulk, notification levels, favourites, room export
   moderation.js bans, timeouts, the audit log, invite management
   voice.js      voice rooms: who is in which, and passing connection offers between them
   stun.js       a small STUN server, so browsers can find a way to each other
@@ -116,7 +119,8 @@ public/         the web client: plain HTML, CSS and a few JavaScript modules
   perms.js        the permission bits and how they combine; the server uses the same file
   roles.js        role and room permission dialogs
   arrange.js      categories and room order
-  attention.js    the inbox and the Go to switcher
+  attention.js    the Go to switcher
+  views.js        the catch-up page and a room's list of topics
   markdown.js     message text to DOM nodes
   theme.js        the look: applied before first paint
   look-editor.js  the look editor
@@ -174,9 +178,12 @@ All routes are under `/api`, take and return JSON, and need the session cookie u
 | `DELETE /messages/:id/previews` | Remove a message's link previews for good (its author, or anyone who may manage messages) |
 | `PUT|DELETE /messages/:id/reactions/:emoji` | Reactions. `:emoji` is an emoji character, or `:<id>` for a custom emoji |
 | `PUT|DELETE /messages/:id/pin`, `GET /rooms/:id/pins` | Pinned messages |
-| `POST /messages/:id/thread`, `GET /rooms/:id/threads`, `GET|PATCH|DELETE /threads/:id`, `PUT|DELETE /threads/:id/follow` | Threads. A thread is read and written like a room, with its own id. `PATCH` takes `{ "name", "closed" }` |
+| `POST /messages/:id/thread`, `GET /rooms/:id/threads`, `GET|PATCH|DELETE /threads/:id`, `PUT|DELETE /threads/:id/follow` | Threads, which the app shows as topics. A thread is read and written like a room, with its own id. `POST` takes an optional `{ "name" }`; `PATCH` takes `{ "name", "closed" }`. Each carries `answerId`, `starterName` and an `excerpt` of its first message |
+| `PUT|DELETE /threads/:id/answer` | Mark `{ "messageId" }` in the thread as its answer, or take the mark away. For whoever started the thread, whoever wrote its first message, and people who manage messages |
 | `GET /search` | Search with any of `q`, `from=<user id>`, `has=link|file|image|video|audio`, `pinned=1`, `mentions=me`, `since` and `until` (milliseconds), in `room=<id>` (with its threads), `space=<id>`, or everywhere you can read. `before=<id>` pages back |
 | `GET /inbox` | Unread messages that call on you, newest first, honouring your notification levels |
+| `GET /catchup` | Every conversation with something new for you: `items` of `{ roomId, unread, calls, lastAt, messages }` with the latest three new messages each, what calls on you first, and `rooms` saying where each one is. Quiet rooms are left out; threads count once you follow them |
+| `GET /pings/:kind` | This server's own picture for a ping (`danger`, `omw`, `assist`, `missing`), where it has one |
 | `POST /spaces/:id/read`, `POST /read` | Mark a whole space, or everything, as read |
 | `PUT /spaces/:id/notify`, `PUT /rooms/:id/notify` | `{ "level": "all" | "mentions" | "none" }`; a room takes `null` to follow its space again |
 | `PUT|DELETE /rooms/:id/favourite` | Favourite rooms |
@@ -187,7 +194,7 @@ All routes are under `/api`, take and return JSON, and need the session cookie u
 
 Connect a WebSocket to `/ws` with the session cookie to receive events: `message.new`, `message.edit`, `message.delete`, `reaction.update`, `poll.update`, `emoji.new`, `emoji.update`, `emoji.delete`, `room.new`, `room.update`, `room.delete`, `space.update`, `space.delete`, `member.join`, `member.leave`, `member.update`, `space.refresh` (roles, permissions or the arrangement changed: fetch the space again), `thread.new`, `thread.update`, `thread.delete`, `thread.follow`, `thread.unfollow`, `presence`, `typing`, `dm.new`, `user.update`. Send `{ "type": "typing", "roomId": n }` to announce typing.
 
-Voice uses the same connection. Send `voice.join { roomId, muted, deafened }` for a voice room or a direct conversation, `voice.state { muted, deafened, video, screen }` when yours changes, `voice.signal { to, data }` to pass a connection offer, answer or route to someone in the same room, and `voice.leave`. The server answers with `voice.joined { roomId, participants }`, sends `voice.update { roomId, participants }` to everyone who can see the room whenever its call changes, delivers `voice.signal { roomId, from, data }`, and sends `voice.left { roomId, reason }` or `voice.error { code, message }` when a call ends for you or cannot start. You are in one call at a time: joining another, or from another device, moves you. Whoever joined later makes the offers.
+Voice uses the same connection. Send `voice.join { roomId, muted, deafened }` for a voice room or a direct conversation, `voice.state { muted, deafened, video, screen }` when yours changes, `voice.signal { to, data }` to pass a connection offer, answer or route to someone in the same room, `voice.ping { to, kind, x, y }` to mark a spot on the screen someone shares (`kind` is `danger`, `omw`, `assist` or `missing`; `x` and `y` run from 0 to 1 across and down the picture), and `voice.leave`. `voice.state` also takes `pings`, which is `false` when you do not want your screen pinged. The server answers with `voice.joined { roomId, participants }`, sends `voice.update { roomId, participants }` to everyone who can see the room whenever its call changes, delivers `voice.signal { roomId, from, data }`, sends `voice.ping { roomId, from, to, kind, x, y }` to everyone in the call, and sends `voice.left { roomId, reason }` or `voice.error { code, message }` when a call ends for you or cannot start. You are in one call at a time: joining another, or from another device, moves you. Whoever joined later makes the offers.
 
 ### Permissions
 
@@ -210,30 +217,34 @@ A room can allow or deny the first five, plus calling on everyone, pinning, mana
 
 ## Layout
 
-Three columns, and nothing floating over them: one list on the left, the conversation in the middle, the people on the right.
+A bar across the top, and under it panes side by side. There is no permanent column of rooms and no permanent column of people: both are called up when wanted.
 
-- **One list for everything.** The inbox, your favourites, your direct messages, then every space with its rooms under it. There is no strip of icons to click through and no second column: every room you can reach is in one place, and each space folds away to just what is new.
-- **The list is yours to size.** Drag its edge, or hide it; the header brings it back. "Only new" cuts it down to rooms where something happened.
-- **Calls stay with you.** A voice room opens without joining it. Once you join, the call sits above the room's chat, and a strip at the foot of the list keeps mute, deafen and leave in reach wherever you go.
-- **Settings are sections, not a scroll.** A space's settings list their parts down the side.
-- **On a phone** the list is a page of its own, with a bar for the inbox, rooms, Go to and people.
+- **You open on Catch up**, not on a room. It lists every conversation with something new since you last read it: what names you and direct messages first, then the rest. Each shows its latest new messages and a box to answer in. Answering or "Mark read" takes it off the page. Rooms you set to quiet never appear.
+- **A room has two pages: Topics and Chat.** Topics are conversations with a title: each keeps its replies together, shows who started it and when it was last active, and can have one reply marked as the answer. Chat is the room's running conversation for everything that needs no title. A room opens on the page you used last; before that, on its topics if it has any. Starting a topic posts its first message in the chat, so nobody misses it.
+- **Places are called up.** The Places button slides the list over the page: favourites, direct messages, then every space with its rooms. Choose a place and it goes away again. Pin it and it stays as a column you can resize. "Only new" cuts it down to rooms where something happened.
+- **Panes.** "Open beside" on a room, a topic or a card on the catch-up page puts it in a pane next to the main one; up to two fit, as far as the window is wide enough. The bar and the list act on the pane you used last, which is marked with a line. Each pane keeps its own place, scroll and draft. A side pane is the app again in a frame of its own, so each one holds its own connection to the server.
+- **A call is a pane too.** Joining a voice room puts the call beside whatever you have open, and it stays there while you go anywhere else. Put it away and it becomes a strip in the bar with mute, deafen and leave.
+- **People are called up.** The members of a space open from the head of a room; in a narrow pane they slide over the conversation.
+- **On a phone** there is one pane, a call sits above the conversation, and a bar at the bottom holds catching up, places, Go to and people.
 
 The layout was designed against the complaints people most often make about the large hosted chat platforms, gathered from public discussions. Each line is a complaint and what Harmonize does about it.
 
 | Complaint | Here |
 | --------- | ---- |
-| The interface is redesigned and there is no way back | The look and density are yours and stay yours. Layout choices (members panel, folded categories, "only new") are settings you make, remembered on your device |
-| Muting is not quiet: badges and counts keep arriving | Three levels per space and per room. "Nothing" shows no badge, no count and no inbox entry, even when you are named. "Only when called on by name" ignores `@everyone` |
-| Too many places to check | One inbox for every space: what names you, what is unread, your favourites. Mark a room, a space or everything read in one action. The tab title counts only what calls on you |
-| Getting around takes many clicks | Go to (Ctrl or Cmd and K) reaches any room, thread or person by typing, and searches messages from the same box |
+| The interface is redesigned and there is no way back | The look and density are yours and stay yours. Layout choices (a pinned list of places, open panes, the members panel, folded categories, "only new") are settings you make, remembered on your device |
+| Muting is not quiet: badges and counts keep arriving | Three levels per space and per room. "Nothing" shows no badge, no count and no place on the catch-up page, even when you are named. "Only when called on by name" ignores `@everyone` |
+| Too many places to check | One catch-up page for every space, with the new messages themselves on it and a box to answer in, so most rooms never need opening. Mark a room, a space or everything read in one action. The tab title counts only what calls on you |
+| Getting around takes many clicks | Go to (Ctrl or Cmd and K) reaches any room, topic or person by typing, and searches messages from the same box |
 | Search cannot find what you know is there | Search a room, a space or everything, by author, date range, kind of attachment, pins and mentions. Threads are searched with their room. Each result says where it is and takes you to it |
-| Threads are easy to miss and vanish | A thread shows under the message it started from with its reply count and last activity, sits under its room in the list while you follow it, and every room lists all its threads. Nothing is hidden for being old |
+| Threads are easy to miss and vanish | Topics are a page of every room, not something hidden behind a message. Each shows its title, who started it, its replies and its last activity, and nothing is hidden for being old |
+| The same question is asked again because the answer is buried in chat | A question gets a title as a topic, and the reply that settles it is marked as the answer: on the reply, at the head of the topic and in the room's list |
+| Looking something up means leaving the conversation you are in | Panes: keep a topic, a room or a direct message open beside the one you are in, and a call in a pane of its own |
 | Newcomers meet a wall of rooms | Categories fold, and a folded category still shows the room you are in and any with something new. "Only new" hides everything else |
-| Phones need many taps | A bottom bar with the inbox, rooms, Go to and people |
+| Phones need many taps | A bottom bar with catching up, places, Go to and people; answering from the catch-up page takes no navigation at all |
 | Promotions inside the interface | There is nothing to sell, so there are none |
 | Paid looks | The look editor is for everyone |
 | What you wrote is locked in | Any room exports as a Markdown file. The database is one SQLite file and the code is yours to run |
-| Spaces are a strip of icons, each hiding its rooms | Every space and its rooms are in one list, so nothing has to be opened to see what is new in it |
+| Spaces are a strip of icons, each hiding its rooms | Every space and its rooms are in one list, and the catch-up page shows what is new in all of them at once |
 | Sharp, smooth screen sharing is sold | Shared screens go up to 1440p or their own size, at up to 60 frames a second, for everyone. The only limit is each person's connection |
 | Controls only appear on hover | Room options are reachable by keyboard and always shown on touch screens; states are marked with a shape or a word as well as a colour |
 
@@ -276,13 +287,13 @@ Harmonize is measured against the features of the large hosted chat platforms, w
 | Communities | Spaces, text rooms and voice rooms with topics, categories and room order, read-only rooms for announcements, private rooms, invite links with use limits and expiry, ownership transfer | Stage rooms, cross-posting announcements, discovery, templates, welcome screen, vanity links |
 | Roles | Owner, admin, custom roles with colours, an order and 20 permissions, roles shown as groups in the member list, per-room permissions for everyone or one role | Role icons, permissions for one person in one room, per-category permissions |
 | Messaging | Text up to 4,000 characters, edits, deletes, replies, pins, mentions, `@everyone` and `@here` for admins, any emoji as a reaction, custom emoji (animated too, and usable in your other spaces), polls, link previews, files of any type, formatting, spoilers, search, search with filters, typing notices, unread and mention counts, room export | Stickers, anonymous polls, embedded players for linked video, forwarding, voice messages, scheduled events in chat |
-| Threads | Threads on any message, following, closing and reopening, a list of every thread per room | Forum rooms, tags |
-| Voice and video | Voice rooms that keep their own chat, calls in direct messages with a ring, camera, screen sharing with its sound, a large view for one picture, full screen, speaking marks, mute and deafen, volume and mute for each person, choice of microphone, speakers and camera, echo and noise controls, listening without a microphone, rejoining after a lost connection, silencing and removal by moderators | Stage rooms, soundboard, push to talk, recording, virtual backgrounds, a media server for large calls |
+| Topics | Titled topics in every room beside its chat, a topic from any message, marking a reply as the answer, following, closing and reopening, a list per room with open and answered filters | Tags, public pages for answered topics |
+| Voice and video | Voice rooms that keep their own chat, calls in direct messages with a ring, camera, screen sharing with its sound, pings on a shared screen, a large view for one picture, full screen, speaking marks, mute and deafen, volume and mute for each person, choice of microphone, speakers and camera, echo and noise controls, listening without a microphone, rejoining after a lost connection, silencing and removal by moderators | Stage rooms, soundboard, push to talk, recording, virtual backgrounds, a media server for large calls, pings drawn over the sharer's own screen outside the browser |
 | People | Profiles with picture, banner, colour, pronouns and bio, status and custom status, invisible mode, direct messages | Friends and friend requests, blocking, group direct messages, per-space profiles, notes |
 | Safety | Timeouts, kicks, bans with reasons, slow mode, audit log, rate limits | Automatic moderation rules, verification levels, reports, raid protection, age-restricted rooms |
 | Community tools | | Scheduled events, onboarding, rules screening, server insights |
 | For developers | The HTTP API and WebSocket events above | Bots, webhooks, slash commands, OAuth apps, interactive message parts |
-| Settings | The look editor, saved to your account. Notification levels per space and room, favourites, the inbox, Go to with Ctrl or Cmd and K | Desktop notifications, more keyboard shortcuts, languages |
+| Settings | The look editor, saved to your account. Notification levels per space and room, favourites, the catch-up page, panes side by side, Go to with Ctrl or Cmd and K | Desktop notifications, more keyboard shortcuts, languages |
 
 What other platforms sell, and what Harmonize does instead:
 
@@ -301,8 +312,10 @@ What other platforms sell, and what Harmonize does instead:
 
 In rough order:
 
-- Forum rooms, stickers
-- Jump to a date in a room, public read-only pages
+- Public read-only pages for answered topics, switched on room by room and off by default
+- A desktop overlay that draws pings over a game being shared
+- Tags for topics, stickers
+- Jump to a date in a room
 - Friends, blocking and group direct messages
 - Webhooks and bots
 - Push to talk, and a media server option for calls larger than a small group

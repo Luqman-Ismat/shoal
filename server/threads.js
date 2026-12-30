@@ -10,7 +10,8 @@ export function registerThreads(kit) {
     SELECT r.id, r.space_id AS spaceId, r.parent_id AS parentId, r.root_message_id AS rootMessageId, r.name, r.closed,
            r.created_by AS createdBy, r.created_at AS createdAt,
            (SELECT COUNT(*) FROM messages tm WHERE tm.room_id = r.id) AS count,
-           (SELECT MAX(tm.created_at) FROM messages tm WHERE tm.room_id = r.id) AS lastAt
+           (SELECT MAX(tm.created_at) FROM messages tm WHERE tm.room_id = r.id) AS lastAt,
+           (SELECT am.id FROM messages am WHERE am.id = r.answer_id AND am.room_id = r.id) AS answerId
     FROM rooms r WHERE r.id = ?`;
 
   /** A thread as an event carries it: nothing in it belongs to one person. */
@@ -132,6 +133,38 @@ export function registerThreads(kit) {
     touchRoot(room, audience);
     return { ok: true };
   });
+
+  // One message in a thread can be marked as its answer, by whoever started the thread,
+  // whoever wrote the message it hangs off, or anyone who manages messages.
+  function requireAsker(access, userId) {
+    const { room } = access;
+    if (room.createdBy === userId) return;
+    const root = room.rootMessageId === null ? null : db.get('SELECT author_id AS authorId FROM messages WHERE id = ?', room.rootMessageId);
+    if (root?.authorId !== userId) allow(access.perms, P.MANAGE_MESSAGES);
+  }
+
+  function setAnswer(ctx, messageId) {
+    const access = threadAccess(ctx.user.id, v.id(ctx.params.id));
+    const { room } = access;
+    requireAsker(access, ctx.user.id);
+    requireVoice(access);
+    if (messageId !== null && !db.get('SELECT 1 AS ok FROM messages WHERE id = ? AND room_id = ?', messageId, room.id)) {
+      throw new HttpError(400, 'invalid_answer', 'The answer has to be a message in this thread.');
+    }
+    db.run('UPDATE rooms SET answer_id = ? WHERE id = ?', messageId, room.id);
+    const audience = roomAudience(room);
+    const thread = neutral(room.id);
+    hub.send(audience, { type: 'thread.update', thread });
+    touchRoot(thread, audience);
+    return { thread: forUser(ctx.user.id, room.id) };
+  }
+
+  route('PUT', '/threads/:id/answer', async (ctx) => {
+    const { messageId } = await ctx.json();
+    if (!Number.isInteger(messageId) || messageId < 1) throw new HttpError(400, 'invalid_answer', 'messageId must be the id of a message in this thread.');
+    return setAnswer(ctx, messageId);
+  });
+  route('DELETE', '/threads/:id/answer', (ctx) => setAnswer(ctx, null));
 
   route('PUT', '/threads/:id/follow', (ctx) => {
     const { room } = threadAccess(ctx.user.id, v.id(ctx.params.id));

@@ -8,6 +8,11 @@
 // this order: microphone, camera, screen, the screen's sound. Turning a camera
 // on or off swaps the track on its line, so nothing has to be agreed again.
 // Whoever joined later makes the offer; the other answers.
+//
+// Pings are marks people put on a shared screen: hold on the picture, drag
+// towards one of four, let go. They go through the server to everyone in the
+// call, as a place on the picture from 0 to 1 each way, so they land on the
+// same spot whatever size each person sees the picture at.
 
 import { $, h, fill, icon } from './dom.js';
 import { P } from './perms.js';
@@ -17,8 +22,27 @@ const KIND = { mic: 'audio', camera: 'video', screen: 'video', screenAudio: 'aud
 const PREFS_KEY = 'harmonize.voice';
 const DEFAULTS = {
   mic: '', speaker: '', camera: '', echo: true, noise: true, gain: true,
-  cameraSize: 720, screenSize: 1080, screenRate: 30, sounds: true, volumes: {}, hushed: {},
+  cameraSize: 720, screenSize: 1080, screenRate: 30, sounds: true, pings: true, volumes: {}, hushed: {},
 };
+// `angle` is the direction to drag in, in degrees: 0 is right, 90 is down.
+const PINGS = {
+  danger: { label: 'Danger', icon: 'pingDanger', angle: 270, notes: [880, 660, 880] },
+  omw: { label: 'On my way', icon: 'pingOmw', angle: 0, notes: [520, 780] },
+  assist: { label: 'Assist me', icon: 'pingAssist', angle: 90, notes: [600, 600, 900] },
+  missing: { label: 'Missing', icon: 'pingMissing', angle: 180, notes: [700, 500] },
+};
+const PING_DEAD = 26; // how far to drag before a ping is picked
+const PING_HOLD_MS = 170; // a press shorter than this, without moving, is an ordinary click
+const PING_SHOW_MS = 3200;
+const PING_REACH = 62; // how far the choices sit from the middle of the wheel
+const PING_SMALLEST = 200; // pictures narrower than this are too small to point at
+
+/** Which ping a drag of (dx, dy) picks, or null while still in the middle. */
+function pickPing(dx, dy) {
+  if (Math.hypot(dx, dy) < PING_DEAD) return null;
+  const angle = ((Math.round(Math.atan2(dy, dx) / (Math.PI / 2)) * 90) + 360) % 360;
+  return Object.keys(PINGS).find((kind) => PINGS[kind].angle === angle);
+}
 const CAMERA_SIZES = [[360, 'Small (360p)'], [720, 'Clear (720p)'], [1080, 'Sharp (1080p)']];
 const SCREEN_SIZES = [[720, '720p'], [1080, '1080p'], [1440, '1440p'], [0, 'As it is']];
 const SCREEN_RATES = [[5, '5 a second, for text'], [15, '15 a second'], [30, '30 a second'], [60, '60 a second, for motion']];
@@ -48,12 +72,14 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
 /**
  * ctx: { me(), send(event), toast, person(userId), avatar(user, size, options), room(roomId), can(roomId, bit),
- *        api, openDialog, confirmDialog, openProfile(userId), activeRoomId(), redraw(), limit() }
+ *        api, openDialog, confirmDialog, openProfile(userId), activeRoomId(), redraw(), limit(),
+ *        remote: null, or in a side pane { join(roomId), roomId() } of the window that holds the call }
  */
 export function createVoice(ctx) {
   const prefs = loadPrefs();
   const rooms = new Map(); // roomId -> the people in voice there, as the server tells it
   let rtc = { stunPort: null, iceServers: [], relayOnly: false };
+  let pingArt = {}; // kind -> this server's own picture for it, where it has one
   const call = {
     roomId: null,
     status: 'idle', // idle | joining | in
@@ -61,7 +87,7 @@ export function createVoice(ctx) {
     deafened: false,
     wasMuted: false,
     listenOnly: false,
-    chatHidden: false,
+    minimised: false, // the call put away: only its strip shows
     focus: null, // the tile shown large
     tracks: { mic: null, camera: null, screen: null, screenAudio: null },
     peers: new Map(), // userId -> peer
@@ -69,10 +95,12 @@ export function createVoice(ctx) {
   };
   const tiles = new Map(); // key -> element
   const previews = new WeakMap(); // one of my tracks -> a stream to show it with
+  const watchers = new WeakMap(); // a screen's tile -> what keeps its pings over the picture
   const lastHeard = new Map();
   const rings = new Map(); // roomId -> the notice that someone is calling
   const sink = h('div', { hidden: true });
-  document.body.append(sink);
+  const said = h('div', { class: 'sr', 'aria-live': 'polite' }); // pings, for people who cannot see them
+  document.body.append(sink, said);
   let audioCtx = null;
   let meter = null;
   let ticker = null;
@@ -91,7 +119,7 @@ export function createVoice(ctx) {
   const signal = (to, data) => ctx.send({ type: 'voice.signal', to, data });
   const sendState = () => ctx.send({
     type: 'voice.state', muted: call.muted || call.listenOnly, deafened: call.deafened,
-    video: Boolean(call.tracks.camera), screen: Boolean(call.tracks.screen),
+    video: Boolean(call.tracks.camera), screen: Boolean(call.tracks.screen), pings: prefs.pings,
   });
   const draw = () => ctx.redraw();
 
@@ -124,6 +152,27 @@ export function createVoice(ctx) {
       tone.connect(gain).connect(audio.destination);
       tone.start(at);
       tone.stop(at + 0.22);
+    } catch { /* no sound is fine */ }
+  }
+
+  /** The few notes that go with a ping. */
+  function chime(notes) {
+    if (!prefs.sounds) return;
+    try {
+      const audio = sound();
+      notes.forEach((hz, index) => {
+        const at = audio.currentTime + 0.02 + index * 0.11;
+        const tone = audio.createOscillator();
+        const gain = audio.createGain();
+        tone.type = 'triangle';
+        tone.frequency.value = hz;
+        gain.gain.setValueAtTime(0.0001, at);
+        gain.gain.exponentialRampToValueAtTime(0.16, at + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.22);
+        tone.connect(gain).connect(audio.destination);
+        tone.start(at);
+        tone.stop(at + 0.25);
+      });
     } catch { /* no sound is fine */ }
   }
 
@@ -495,6 +544,10 @@ export function createVoice(ctx) {
   // ------------------------------------------------------------- joining and leaving
 
   async function join(roomId) {
+    if (ctx.remote) {
+      ctx.remote.join(roomId); // a side pane hands the call to the window that holds it
+      return;
+    }
     if (call.status === 'joining' || (call.roomId === roomId && call.status === 'in')) return;
     if (!window.RTCPeerConnection) {
       ctx.toast('This browser cannot make calls.');
@@ -511,7 +564,7 @@ export function createVoice(ctx) {
       if (call.roomId === null) setSlot('mic', null);
       return;
     }
-    if (!ctx.send({ type: 'voice.join', roomId, muted: call.muted || call.listenOnly, deafened: call.deafened })) {
+    if (!ctx.send({ type: 'voice.join', roomId, muted: call.muted || call.listenOnly, deafened: call.deafened, pings: prefs.pings })) {
       ctx.toast('You are offline. Joining again once the connection is back.');
     }
   }
@@ -523,11 +576,11 @@ export function createVoice(ctx) {
     watchMic();
     clearInterval(ticker);
     ticker = null;
-    if (document.fullscreenElement && $('stage').contains(document.fullscreenElement)) document.exitFullscreen().catch(() => {});
+    if (document.fullscreenElement && $('callStage').contains(document.fullscreenElement)) document.exitFullscreen().catch(() => {});
     call.roomId = null;
     call.status = 'idle';
     call.focus = null;
-    call.chatHidden = false;
+    call.minimised = false;
     call.listenOnly = false;
     call.speaking = new Set();
     lastHeard.clear();
@@ -547,13 +600,14 @@ export function createVoice(ctx) {
     if (call.roomId === null) return;
     for (const peer of [...call.peers.values()]) closePeer(peer);
     call.status = 'joining';
-    ctx.send({ type: 'voice.join', roomId: call.roomId, muted: call.muted || call.listenOnly, deafened: call.deafened });
+    ctx.send({ type: 'voice.join', roomId: call.roomId, muted: call.muted || call.listenOnly, deafened: call.deafened, pings: prefs.pings });
     draw();
   }
 
   // ------------------------------------------------------------- what the server says
 
   function ring(roomId, userId) {
+    if (ctx.remote) return; // the window that holds this pane rings
     dismissRing(roomId);
     const person = ctx.person(userId);
     const el = h('div', { class: 'toast ring', role: 'alert' },
@@ -623,6 +677,9 @@ export function createVoice(ctx) {
         }
         ticker ??= setInterval(tick, 150);
         if (call.tracks.camera || call.tracks.screen) sendState();
+        // a screen that is already being shared is what a newcomer came to see
+        const sharing = event.participants.find((p) => p.screen && p.userId !== myId());
+        if (sharing && call.focus === null) call.focus = `${sharing.userId}:screen`;
         applyAudio();
         blip(true);
         draw();
@@ -637,6 +694,9 @@ export function createVoice(ctx) {
       case 'voice.signal':
         if (event.roomId === call.roomId && call.status === 'in') onSignal(event.from, event.data);
         break;
+      case 'voice.ping':
+        if (event.roomId === call.roomId && call.status === 'in') showPing(event);
+        break;
       case 'voice.error':
         ctx.toast(event.message);
         if (call.status === 'joining') {
@@ -649,7 +709,8 @@ export function createVoice(ctx) {
   }
 
   /** Who is where, as /me tells it, and what browsers need to reach each other. */
-  function applySnapshot(voice = {}, info = null) {
+  function applySnapshot(voice = {}, info = null, pictures = null) {
+    if (pictures) pingArt = pictures;
     rooms.clear();
     for (const [roomId, participants] of Object.entries(voice)) rooms.set(Number(roomId), participants);
     if (info) rtc = { stunPort: info.stunPort ?? null, iceServers: info.iceServers ?? [], relayOnly: Boolean(info.relayOnly) };
@@ -665,12 +726,163 @@ export function createVoice(ctx) {
     return previews.get(track);
   }
 
+  // ------------------------------------------------------------- pings
+
+  /** Where the picture sits inside its tile, in the tile's own pixels, or null before the picture has a size. */
+  function pictureBox(el) {
+    const video = el.querySelector('video');
+    if (video.hidden || !video.videoWidth || !video.videoHeight) return null;
+    const frame = video.getBoundingClientRect();
+    const scale = Math.min(frame.width / video.videoWidth, frame.height / video.videoHeight);
+    const width = video.videoWidth * scale;
+    const height = video.videoHeight * scale;
+    return { left: (frame.width - width) / 2, top: (frame.height - height) / 2, width, height, frame };
+  }
+
+  /** Lays the layer that holds the pings exactly over the picture. */
+  function placePings(el) {
+    const box = pictureBox(el);
+    const layer = el.querySelector('.ping-layer');
+    if (!box || !layer) return null;
+    layer.style.left = `${box.left}px`;
+    layer.style.top = `${box.top}px`;
+    layer.style.width = `${box.width}px`;
+    layer.style.height = `${box.height}px`;
+    return box;
+  }
+
+  /** A ping's picture: the server's own where it has one, the drawn icon otherwise. */
+  const pingIcon = (kind) => (pingArt[kind]
+    ? h('img', { class: 'ping-art', src: pingArt[kind], alt: '', draggable: 'false' })
+    : icon(PINGS[kind].icon));
+
+  const mayPing = (userId) => !silenced() && (userId === myId() || entry(userId)?.pings !== false);
+
+  /** Hold on a shared screen, drag towards a ping, let go. Letting go in the middle, or Escape, sends nothing. */
+  function armPings(el, userId, clicks) {
+    const main = el.querySelector('.tile-main');
+    main.append(h('span', { class: 'ping-layer', 'aria-hidden': 'true' }));
+    let press = null;
+    const open = () => {
+      if (!press || press.wheel) return;
+      const edge = PING_REACH + 30;
+      const { width, height } = press.frame;
+      const at = (value, size) => (size > edge * 2 ? clamp(value, edge, size - edge) : size / 2);
+      press.name = h('span', { class: 'ping-name' }, 'Drag to pick');
+      press.wheel = h('span', { class: 'ping-wheel', 'aria-hidden': 'true' }, press.name,
+        Object.entries(PINGS).map(([kind, ping]) => {
+          const slot = h('span', { class: 'ping-slot', dataset: { kind } }, pingIcon(kind));
+          const turn = (ping.angle * Math.PI) / 180;
+          slot.style.left = `${Math.cos(turn) * PING_REACH}px`;
+          slot.style.top = `${Math.sin(turn) * PING_REACH}px`;
+          return slot;
+        }));
+      press.wheel.style.left = `${at(press.px, width)}px`;
+      press.wheel.style.top = `${at(press.py, height)}px`;
+      press.spot = h('span', { class: 'ping-spot', 'aria-hidden': 'true' });
+      press.spot.style.left = `${press.px}px`;
+      press.spot.style.top = `${press.py}px`;
+      main.append(press.spot, press.wheel);
+    };
+    const close = () => {
+      if (!press) return;
+      clearTimeout(press.timer);
+      press.wheel?.remove();
+      press.spot?.remove();
+      try {
+        if (main.hasPointerCapture(press.id)) main.releasePointerCapture(press.id);
+      } catch { /* nothing was held */ }
+      press = null;
+    };
+    const choice = (event) => (press.wheel ? pickPing(event.clientX - press.cx, event.clientY - press.cy) ?? null : null);
+    main.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || press || !mayPing(userId)) return;
+      const box = placePings(el);
+      if (!box || box.width < PING_SMALLEST) return;
+      const px = event.clientX - box.frame.left;
+      const py = event.clientY - box.frame.top;
+      const x = (px - box.left) / box.width;
+      const y = (py - box.top) / box.height;
+      if (x < 0 || x > 1 || y < 0 || y > 1) return;
+      press = { id: event.pointerId, cx: event.clientX, cy: event.clientY, px, py, x, y, frame: box.frame, wheel: null, timer: setTimeout(open, PING_HOLD_MS) };
+      try {
+        main.setPointerCapture(event.pointerId);
+      } catch { /* the press still works while it stays over the picture */ }
+    });
+    main.addEventListener('pointermove', (event) => {
+      if (!press || event.pointerId !== press.id) return;
+      if (!press.wheel && Math.hypot(event.clientX - press.cx, event.clientY - press.cy) > 8) open();
+      if (!press.wheel) return;
+      const kind = choice(event);
+      for (const slot of press.wheel.querySelectorAll('.ping-slot')) slot.classList.toggle('on', slot.dataset.kind === kind);
+      press.name.textContent = kind ? PINGS[kind].label : 'Drag to pick';
+    });
+    main.addEventListener('pointerup', (event) => {
+      if (!press || event.pointerId !== press.id) return;
+      const opened = Boolean(press.wheel);
+      const kind = choice(event);
+      const { x, y } = press;
+      close();
+      if (!opened) return; // a plain click: the tile grows or shrinks as usual
+      clicks.skip = true;
+      setTimeout(() => { clicks.skip = false; }, 0);
+      if (kind) ctx.send({ type: 'voice.ping', to: userId, kind, x, y });
+    });
+    main.addEventListener('pointercancel', close);
+    main.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && press) {
+        event.stopPropagation();
+        close();
+      }
+    });
+    main.addEventListener('contextmenu', (event) => {
+      if (press?.wheel) event.preventDefault();
+    });
+    const video = el.querySelector('video');
+    video.addEventListener('resize', () => placePings(el));
+    if (window.ResizeObserver) {
+      const watcher = new ResizeObserver(() => placePings(el));
+      watcher.observe(el);
+      watchers.set(el, watcher);
+    }
+  }
+
+  /** A ping the server passed on: drawn on the screen it points at, with its notes. */
+  function showPing(event) {
+    const ping = PINGS[event.kind];
+    const mine = event.from === myId();
+    if (!ping || (!mine && prefs.hushed[event.from])) return;
+    const who = mine ? 'You' : ctx.person(event.from).displayName;
+    const el = tiles.get(`${event.to}:screen`);
+    if (el && placePings(el)) {
+      const mark = h('span', { class: 'ping', dataset: { kind: event.kind } },
+        h('i'), h('i'),
+        h('span', { class: 'ping-badge' }, pingIcon(event.kind)),
+        h('span', { class: 'ping-text' }, h('b', null, ping.label), ` ${who}`));
+      mark.style.left = `${event.x * 100}%`;
+      mark.style.top = `${event.y * 100}%`;
+      mark.classList.toggle('low', event.y > 0.8);
+      el.querySelector('.ping-layer').append(mark);
+      setTimeout(() => mark.remove(), PING_SHOW_MS);
+    }
+    chime(ping.notes);
+    const whose = event.to === myId() ? 'your screen' : `the screen of ${ctx.person(event.to).displayName}`;
+    said.textContent = `${who} pinged ${ping.label} on ${whose}.`;
+  }
+
   function makeTile(key, userId, screen) {
     const video = h('video', { autoplay: true, playsinline: true, hidden: true });
     video.muted = true; // sound plays through its own element, so it can be turned down per person
+    const clicks = { skip: false }; // a press that became a ping must not also count as a click
     const el = h('div', { class: `tile${screen ? ' screen' : ' person'}` },
-      h('button', { class: 'tile-main', type: 'button', onclick: () => { call.focus = call.focus === key ? null : key; draw(); } },
-        video, h('span', { class: 'tile-face' })),
+      h('button', {
+        class: 'tile-main', type: 'button',
+        onclick: () => {
+          if (clicks.skip) return;
+          call.focus = call.focus === key ? null : key;
+          draw();
+        },
+      }, video, h('span', { class: 'tile-face' })),
       h('div', { class: 'tile-label' }),
       h('div', { class: 'tile-tools' },
         h('button', {
@@ -683,6 +895,7 @@ export function createVoice(ctx) {
         }, icon('more'))));
     el.dataset.key = key;
     if (!screen) el.dataset.voiceUser = String(userId);
+    else armPings(el, userId, clicks);
     return el;
   }
 
@@ -716,7 +929,9 @@ export function createVoice(ctx) {
       !screen && p.deafened && h('span', { class: 'mark', title: 'Not listening' }, icon('headphonesOff'), h('span', { class: 'sr' }, 'Not listening')),
       !screen && p.muted && !p.deafened && h('span', { class: 'mark', title: 'Muted' }, icon('micOff'), h('span', { class: 'sr' }, 'Muted')),
       !screen && !me && prefs.hushed[p.userId] && h('span', { class: 'mark', title: 'Muted for you' }, icon('voiceOff'), h('span', { class: 'sr' }, 'Muted for you')),
-      note && h('span', { class: 'note' }, note));
+      note && h('span', { class: 'note' }, note),
+      screen && !note && stream && h('span', { class: 'note' }, p.pings === false && !me ? 'Pings off' : 'Hold to ping'));
+    el.classList.toggle('pingable', screen && mayPing(p.userId));
     el.classList.toggle('focused', call.focus === el.dataset.key);
     el.classList.toggle('speaking', !screen && call.speaking.has(p.userId));
   }
@@ -733,6 +948,7 @@ export function createVoice(ctx) {
     for (const [key, el] of tiles) {
       if (keys.has(key)) continue;
       el.querySelector('video').srcObject = null;
+      watchers.get(el)?.disconnect();
       el.remove();
       tiles.delete(key);
     }
@@ -765,15 +981,16 @@ export function createVoice(ctx) {
       canShow && button(call.tracks.camera ? 'camera' : 'cameraOff', call.tracks.camera ? 'Stop camera' : 'Camera', toggleCamera, { on: Boolean(call.tracks.camera) }),
       canShow && navigator.mediaDevices?.getDisplayMedia
         && button('screen', call.tracks.screen ? 'Stop sharing' : 'Share screen', toggleScreen, { on: Boolean(call.tracks.screen) }),
-      button('thread', call.chatHidden ? 'Show chat' : 'Hide chat', () => { call.chatHidden = !call.chatHidden; draw(); }),
       button('settings', 'Settings', openSettings),
       button('hangup', 'Leave', leave, { danger: true, title: 'Leave the call' }),
     ];
   }
 
   function lobby(roomId, info, people) {
+    const mine = ctx.remote ? ctx.remote.roomId() : call.roomId; // the call this person is in, wherever it is held
     const joining = call.status === 'joining' && call.roomId === roomId;
-    const elsewhere = call.roomId !== null && call.roomId !== roomId;
+    const elsewhere = mine !== null && mine !== roomId;
+    const here = mine === roomId && !joining;
     const may = ctx.can(roomId, P.CONNECT);
     const full = people.length >= ctx.limit();
     const names = people.map((p) => ctx.person(p.userId).displayName);
@@ -784,38 +1001,57 @@ export function createVoice(ctx) {
       people.length > 0 && h('div', { class: 'lobby-faces' }, people.slice(0, 8).map((p) => ctx.avatar(ctx.person(p.userId), '', { presence: false }))),
       h('div', { class: 'lobby-text' },
         h('strong', null, said),
-        h('small', null, !may ? 'You may not join voice in this room.'
-          : full ? `This room is full. It holds ${ctx.limit()} people.`
-            : 'You join with your microphone on and your camera off.')),
-      may && !full && h('button', { class: 'btn primary', type: 'button', disabled: joining, onclick: () => join(roomId) },
+        h('small', null, here ? 'You are in this call.'
+          : !may ? 'You may not join voice in this room.'
+            : full ? `This room is full. It holds ${ctx.limit()} people.`
+              : 'You join with your microphone on and your camera off.')),
+      here && !ctx.remote && call.minimised && h('button', { class: 'btn', type: 'button', onclick: () => { call.minimised = false; draw(); } }, icon('expand'), 'Show the call'),
+      !here && may && !full && h('button', { class: 'btn primary', type: 'button', disabled: joining, onclick: () => join(roomId) },
         icon(info.dm ? 'phone' : 'voice'), joining ? 'Joining' : elsewhere ? 'Leave the other call and join' : info.dm && people.length === 0 ? 'Start a call' : 'Join'));
   }
 
-  /** Draws the call above the room's chat: a way in when you are out, the people and controls when you are in. */
+  /** In the conversation: the way into a call that can be held here. The call itself has a pane of its own. */
   function renderStage() {
     const stage = $('stage');
     const roomId = ctx.activeRoomId();
     const info = roomId === null ? null : ctx.room(roomId);
     const people = roomId === null ? [] : peopleIn(roomId);
-    const live = roomId !== null && call.roomId === roomId && call.status === 'in';
-    const joining = roomId !== null && call.roomId === roomId && call.status === 'joining';
-    const show = Boolean(info) && (info.voice || live || joining || people.length > 0);
+    const show = Boolean(info) && (info.voice || people.length > 0 || call.roomId === roomId);
     stage.hidden = !show;
-    stage.classList.toggle('live', live);
-    stage.classList.toggle('wide-view', live && call.focus !== null);
-    stage.parentElement.classList.toggle('call-only', live && call.chatHidden);
+    fill(stage, show && lobby(roomId, info, people));
+    renderCall();
+  }
+
+  /** The call you are in, in its own pane beside whatever else is open. */
+  function renderCall() {
+    const pane = $('callPane');
+    const stage = $('callStage');
+    const live = !ctx.remote && call.roomId !== null && call.status === 'in';
+    pane.hidden = !live;
+    pane.classList.toggle('small', live && call.minimised);
     if (!live) {
       tiles.clear();
-      fill(stage, show && lobby(roomId, info, people));
+      fill(stage);
+      fill($('callbar'));
       return;
     }
+    const info = ctx.room(call.roomId);
+    const small = (name, label, onclick) => h('button', { class: 'icon-btn', type: 'button', title: label, 'aria-label': label, onclick }, icon(name));
+    fill($('callbar'),
+      call.minimised
+        ? strip()
+        : h('a', { class: 'call-where', href: info?.href ?? '#/', title: 'Open the chat of this call' },
+          icon('voice'), h('span', { class: 'who' }, h('strong', null, 'In voice'), h('small', null, info?.label ?? 'Voice'))),
+      call.minimised
+        ? small('expand', 'Show the call', () => { call.minimised = false; draw(); })
+        : small('down', 'Put the call away. You stay in it.', () => { call.minimised = true; draw(); }));
     let grid = stage.querySelector('.stage-grid');
     if (!grid) {
       tiles.clear();
       grid = h('div', { class: 'stage-grid' });
       fill(stage, grid, h('div', { class: 'stage-bar', role: 'toolbar', 'aria-label': 'Call controls' }));
     }
-    syncTiles(grid, people);
+    syncTiles(grid, peopleIn(call.roomId));
     // Keep the control that has focus where it is: redrawing must not pull focus away while someone is using the bar.
     const bar = stage.querySelector('.stage-bar');
     const held = bar.contains(document.activeElement) ? [...bar.children].indexOf(document.activeElement) : -1;
@@ -839,14 +1075,14 @@ export function createVoice(ctx) {
     ];
   }
 
+  /** The strip in the bar at the top: there while you are joining, and while the call is put away. */
   function renderDock() {
     const dock = $('voiceDock');
-    const bar = $('callbar');
-    dock.hidden = call.roomId === null;
-    fill(dock, strip());
-    // The bar is for when the list is out of sight and you are looking at another room.
-    bar.hidden = call.roomId === null || ctx.activeRoomId() === call.roomId;
-    fill(bar, bar.hidden ? null : strip());
+    const live = call.roomId !== null && call.status === 'in';
+    dock.hidden = ctx.remote !== null || call.roomId === null || (live && !call.minimised);
+    fill(dock, dock.hidden ? null : [strip(), live && h('button', {
+      class: 'icon-btn', type: 'button', title: 'Show the call', 'aria-label': 'Show the call', onclick: () => { call.minimised = false; draw(); },
+    }, icon('expand'))]);
   }
 
   /** The people in voice in one room, for the list of rooms. */
@@ -1007,7 +1243,11 @@ export function createVoice(ctx) {
           h('label', null, 'Frames', select(SCREEN_RATES, prefs.screenRate, 'Shared screen frames a second', (value) => { prefs.screenRate = Number(value); savePrefs(); }))),
         h('p', { class: 'muted' }, 'Every choice is open to everyone. Screen choices apply the next time you share. Sharper and smoother pictures need a faster connection, because your browser sends to each person in the call.'),
         h('hr'),
-        check('sounds', 'Play a sound when someone joins, leaves or calls'),
+        h('h3', null, 'Pings'),
+        check('pings', 'Let people ping my shared screen', () => { if (call.status === 'in') sendState(); }),
+        h('p', { class: 'muted' }, 'A ping is a mark on a shared screen that everyone in the call sees and hears. Hold on the picture, drag towards Danger, On my way, Assist me or Missing, and let go. Letting go in the middle sends nothing.'),
+        h('hr'),
+        check('sounds', 'Play a sound when someone joins, leaves, calls or pings'),
       ]) body.append(node);
     });
   }

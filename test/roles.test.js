@@ -321,7 +321,7 @@ describe('threads', () => {
     assert.equal(reply.roomId, thread.id);
     const history = (await owner.get(`/rooms/${roomId}/messages`)).body.messages;
     assert.deepEqual(history.map((message) => message.id), [root.id]);
-    assert.deepEqual({ ...history[0].thread, lastAt: 0 }, { id: thread.id, name: thread.name, closed: false, count: 1, lastAt: 0 });
+    assert.deepEqual({ ...history[0].thread, lastAt: 0 }, { id: thread.id, name: thread.name, closed: false, count: 1, lastAt: 0, answered: false });
     // A thread fetched by itself brings the message it started from.
     assert.equal((await bystander.get(`/threads/${thread.id}`)).body.root.id, root.id);
     await bystanderWs.waitFor(ofType('thread.update', (event) => event.thread.count === 1));
@@ -403,6 +403,106 @@ describe('threads', () => {
     assert.ok(!(await spaceOf(owner, space.id)).rooms.some((room) => room.id === second.id));
     assert.equal((await owner.patch(`/rooms/${second.id}`, { name: 'x' })).status, 400);
     assert.equal((await owner.del(`/rooms/${second.id}`)).status, 400);
+  });
+
+  test('a topic: a titled thread, with one message marked as the answer', async () => {
+    const owner = await signUp(server);
+    const asker = await signUp(server);
+    const helper = await signUp(server);
+    const space = await makeSpace(owner, [asker, helper]);
+    const roomId = space.rooms[0].id;
+    const helperWs = await helper.connect();
+
+    // A topic is a first message and a thread on it with a title of its own.
+    const first = await say(asker, roomId, 'The slipway winch slips under load. What should I check first?');
+    const topic = (await asker.post(`/messages/${first.id}/thread`, { name: 'Slipway winch slips' })).body.thread;
+    assert.equal(topic.name, 'Slipway winch slips');
+    assert.equal(topic.answerId, null);
+    assert.equal(topic.starterName, asker.user.displayName);
+    assert.match(topic.excerpt, /^The slipway winch/);
+
+    const guess = await say(helper, topic.id, 'Could be the brake band.');
+    const fix = await say(owner, topic.id, 'It is the pawl spring. Spare is in the red box.');
+    const elsewhere = await say(owner, roomId, 'Unrelated.');
+
+    // Only the asker, the first message's author and people who manage messages may mark it.
+    assert.equal((await helper.put(`/threads/${topic.id}/answer`, { messageId: fix.id })).status, 403);
+    assert.equal((await asker.put(`/threads/${topic.id}/answer`, { messageId: elsewhere.id })).status, 400);
+    assert.equal((await asker.put(`/threads/${topic.id}/answer`, { messageId: 'x' })).status, 400);
+    const marked = await asker.put(`/threads/${topic.id}/answer`, { messageId: fix.id });
+    assert.equal(marked.status, 200);
+    assert.equal(marked.body.thread.answerId, fix.id);
+    await helperWs.waitFor(ofType('thread.update', (event) => event.thread.id === topic.id && event.thread.answerId === fix.id));
+
+    // The room's list of topics and the first message both show it.
+    const listed = (await helper.get(`/rooms/${roomId}/threads`)).body.threads.find((item) => item.id === topic.id);
+    assert.equal(listed.answerId, fix.id);
+    assert.equal(listed.count, 2);
+    const root = (await helper.get(`/rooms/${roomId}/messages`)).body.messages.find((message) => message.id === first.id);
+    assert.equal(root.thread.answered, true);
+
+    // An owner may change it, anyone entitled may take it away, and a deleted answer is no answer.
+    assert.equal((await owner.put(`/threads/${topic.id}/answer`, { messageId: guess.id })).body.thread.answerId, guess.id);
+    assert.equal((await asker.del(`/threads/${topic.id}/answer`)).body.thread.answerId, null);
+    await asker.put(`/threads/${topic.id}/answer`, { messageId: fix.id });
+    assert.equal((await owner.del(`/messages/${fix.id}`)).status, 200);
+    assert.equal((await helper.get(`/threads/${topic.id}`)).body.thread.answerId, null);
+  });
+
+  test('catching up: what is new, conversation by conversation, with its latest messages', async () => {
+    const owner = await signUp(server);
+    const member = await signUp(server);
+    const space = await makeSpace(owner, [member]);
+    const general = space.rooms[0].id;
+    const quiet = (await owner.post(`/spaces/${space.id}/rooms`, { name: 'quiet' })).body.room.id;
+    const named = (await owner.post(`/spaces/${space.id}/rooms`, { name: 'named' })).body.room.id;
+    const fresh = async () => (await member.get('/catchup')).body;
+    assert.deepEqual(await fresh(), { items: [], rooms: {}, more: 0 });
+
+    for (const text of ['one', 'two', 'three', 'four']) await say(owner, general, text);
+    await say(member, general, 'my own words are not news to me');
+    await say(owner, general, 'five');
+    await say(owner, quiet, 'nobody hears this');
+    await say(owner, named, 'chatter');
+    await say(owner, named, `@${member.user.username} this one names you`);
+    assert.equal((await member.put(`/rooms/${quiet}/notify`, { level: 'none' })).status, 200);
+    assert.equal((await member.put(`/rooms/${named}/notify`, { level: 'mentions' })).status, 200);
+    const dm = (await owner.post('/dms', { userId: member.user.id })).body.dm;
+    await say(owner, dm.roomId, 'a quiet word');
+
+    // My own message moved my marker, so only what came after it is new in general.
+    let caught = await fresh();
+    const byRoom = Object.fromEntries(caught.items.map((item) => [item.roomId, item]));
+    assert.deepEqual(Object.keys(byRoom).map(Number).sort((a, b) => a - b), [general, named, dm.roomId].sort((a, b) => a - b));
+    assert.deepEqual(byRoom[general].messages.map((message) => message.body), ['five']);
+    assert.equal(byRoom[general].unread, 1);
+    assert.equal(byRoom[general].calls, 0);
+    assert.deepEqual(byRoom[named].messages.map((message) => message.body), [`@${member.user.username} this one names you`]);
+    assert.equal(byRoom[named].unread, 1);
+    assert.equal(byRoom[named].calls, 1);
+    assert.equal(byRoom[dm.roomId].calls, 1);
+    assert.equal(caught.rooms[general].name, space.rooms[0].name);
+    assert.equal(caught.rooms[dm.roomId].spaceId, null);
+    // What calls on you comes first.
+    assert.equal(caught.items.at(-1).roomId, general);
+
+    // At most the latest three of what is new, oldest first, with the full count.
+    for (const text of ['six', 'seven', 'eight']) await say(owner, general, text);
+    caught = await fresh();
+    const item = caught.items.find((entry) => entry.roomId === general);
+    assert.deepEqual(item.messages.map((message) => message.body), ['six', 'seven', 'eight']);
+    assert.equal(item.unread, 4);
+
+    // Reading a room takes it off the list; a thread shows only once it is followed.
+    const last = (await member.get(`/rooms/${general}/messages`)).body.messages.at(-1);
+    await member.post(`/rooms/${general}/read`, { lastReadId: last.id });
+    const thread = (await owner.post(`/messages/${last.id}/thread`, { name: 'Side talk' })).body.thread;
+    await say(owner, thread.id, 'in the thread');
+    assert.equal((await fresh()).items.some((entry) => entry.roomId === general || entry.roomId === thread.id), false);
+    await member.put(`/threads/${thread.id}/follow`);
+    caught = await fresh();
+    assert.deepEqual(caught.items.find((entry) => entry.roomId === thread.id).messages.map((message) => message.body), ['in the thread']);
+    assert.equal(caught.rooms[thread.id].parentName, space.rooms[0].name);
   });
 
   test('a thread is seen by exactly the people who see its room', async () => {

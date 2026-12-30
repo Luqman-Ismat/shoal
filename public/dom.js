@@ -33,6 +33,7 @@ export function fill(el, ...children) {
 }
 
 export const ICONS = {
+  columns: 'M4 5h16v14H4zM12 5v14',
   plus: 'M12 5v14M5 12h14',
   menu: 'M4 7h16M4 12h16M4 17h16',
   close: 'M6 6l12 12M18 6L6 18',
@@ -68,6 +69,10 @@ export const ICONS = {
   phone: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A15 15 0 0 1 4 5a1 1 0 0 1 1-1z',
   hangup: 'M3 14c5-5 13-5 18 0l-2 3-4-1.5v-3a10 10 0 0 0-6 0v3L5 17l-2-3z',
   expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  pingDanger: 'M12 3 22.5 21h-21zM12 10v5M12 18v.1',
+  pingOmw: 'M4 12h15M13 5l7 7-7 7',
+  pingAssist: 'M6 22V3M6 4h13l-4 4.5 4 4.5H6',
+  pingMissing: 'M7.5 8.5a4.5 4.5 0 1 1 6.5 4c-1.5.8-2 1.5-2 3M12 20v.1',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
 };
 

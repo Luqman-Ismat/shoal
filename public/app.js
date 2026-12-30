@@ -11,7 +11,8 @@ import { adminSections, duration, INVITE_USES, INVITE_LASTS } from './admin.js';
 import { P, DM_PERMS, has, spacePerms, roomPerms, rank } from './perms.js';
 import { openRoles, openRoomPermissions, memberRolesNode } from './roles.js';
 import { openArrange } from './arrange.js';
-import { inboxNode, openSwitcher } from './attention.js';
+import { openSwitcher } from './attention.js';
+import { catchupNode, boardNode } from './views.js';
 import { createVoice } from './voice.js';
 
 const Look = window.HarmonizeLook;
@@ -32,12 +33,15 @@ const state = {
   messages: new Map(), // roomId -> store (see loadRoom)
   people: new Map(),   // userId -> the latest we were told about someone
   typing: new Map(),   // roomId -> Map(userId -> { name, timer })
-  view: 'space',       // 'space' | 'dm' | 'inbox'
+  view: 'home',        // 'home' (catching up) | 'space' | 'dm'
   spaceId: null,
   roomId: null,        // the room whose messages are shown; a thread's own id when a thread is open
   parentId: null,      // with a thread open, the room it hangs off
   thread: null,        // the open thread
-  inbox: { mentions: null, rooms: {}, loading: false, error: null },
+  boardId: null,       // the room whose topics are listed, when that page is open instead of messages
+  boards: new Map(),   // roomId -> { list, loaded, error }: the topics of a room
+  boardFilter: 'all',  // 'all' | 'open' | 'answered'
+  catchup: { items: null, rooms: {}, more: 0, loading: false, error: null },
   collapsed: new Set(), // categories folded shut, as "spaceId:categoryId"
   onlyNew: false,      // show only rooms with something new
   editing: null,       // { id, draft }
@@ -64,6 +68,26 @@ function store(key, value) {
   }
   return null;
 }
+
+function loadJson(key, fallback) {
+  try {
+    return JSON.parse(store(key) ?? 'null') ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+// A side pane is this same app in a frame of its own, beside the main one. It leaves calls
+// and rings to the window that holds it, and asks that window to close it or open another.
+const PANE = window.parent !== window && new URLSearchParams(location.search).has('pane');
+function host() {
+  try {
+    return PANE ? window.parent.__harmonize ?? null : null;
+  } catch {
+    return null;
+  }
+}
+const narrow = () => matchMedia('(max-width: 760px)').matches;
 
 async function api(method, path, body) {
   let res;
@@ -197,6 +221,8 @@ const voice = createVoice({
   limit: () => state.limits.voicePeople ?? 12,
   openDialog: (...args) => openDialog(...args),
   openProfile: (userId) => openPersonById(userId),
+  // In a side pane the call belongs to the window that holds the pane.
+  remote: PANE ? { join: (roomId) => host()?.joinCall(roomId), roomId: () => host()?.callRoomId() ?? null } : null,
   // The room on screen that can hold a call: a room or a conversation, not a thread.
   activeRoomId: () => (state.view === 'dm' ? state.roomId : state.view === 'space' && !state.parentId ? state.roomId : null),
   room(roomId) {
@@ -214,6 +240,16 @@ const voice = createVoice({
     renderHead();
     voice.renderStage();
     voice.renderDock();
+    if (!PANE) {
+      syncPanes(); // a call takes a pane's worth of room
+      for (const pane of sidePanes.frames) {
+        try {
+          pane.firstChild.contentWindow.__harmonizePane?.redraw();
+        } catch {
+          // a pane that is still loading draws itself when it is ready
+        }
+      }
+    }
   },
 });
 
@@ -258,10 +294,13 @@ function spaceWaiting(space) {
   return total;
 }
 
+const totalUnread = () => [...state.spaces.values()].reduce((sum, space) => sum + spaceWaiting(space).unread, 0)
+  + [...state.dms.values()].reduce((sum, dm) => sum + dm.unread, 0);
+
 const totalCalls = () => [...state.spaces.values()].reduce((sum, space) => sum + spaceWaiting(space).calls, 0)
   + [...state.dms.values()].reduce((sum, dm) => sum + dm.unread, 0);
 
-/** The address of a room, thread or conversation. `context` is what a search or the inbox said about rooms we do not hold. */
+/** The address of a room, thread or conversation. `context` is what a search or the catch-up page said about rooms we do not hold. */
 function hashFor(roomId, context = null) {
   if (state.dms.has(roomId)) return `#/dm/${roomId}`;
   for (const space of state.spaces.values()) {
@@ -336,7 +375,7 @@ async function fetchThread(threadId) {
     state.thread = rememberThread(thread) ?? thread;
     navigate(`#/s/${thread.spaceId}/r/${thread.parentId}/t/${thread.id}`);
   } catch (err) {
-    toast(err.status === 404 ? 'That thread is gone.' : err.message);
+    toast(err.status === 404 ? 'That topic is gone.' : err.message);
   } finally {
     pendingThreads.delete(threadId);
   }
@@ -384,7 +423,7 @@ async function markRoomRead(roomId) {
     const room = findRoom(roomId);
     if (room) clearCounts(room);
     renderNav();
-    if (state.view === 'inbox') loadInbox();
+    refreshCatchup();
   } catch (err) {
     toast(err.message);
   }
@@ -396,7 +435,7 @@ async function markSpaceRead(spaceId) {
     const space = state.spaces.get(spaceId);
     for (const item of [...(space?.rooms ?? []), ...(space?.threads ?? [])]) clearCounts(item);
     renderNav();
-    if (state.view === 'inbox') loadInbox();
+    refreshCatchup();
   } catch (err) {
     toast(err.message);
   }
@@ -408,24 +447,148 @@ async function markAllRead() {
     for (const space of state.spaces.values()) for (const item of [...space.rooms, ...space.threads]) clearCounts(item);
     for (const dm of state.dms.values()) clearCounts(dm);
     renderNav();
-    if (state.view === 'inbox') loadInbox();
+    refreshCatchup();
   } catch (err) {
     toast(err.message);
   }
 }
 
-async function loadInbox() {
-  state.inbox.loading = true;
-  state.inbox.error = null;
+let catchTimer = null;
+
+/** What is new, conversation by conversation. */
+async function loadCatchup() {
+  clearTimeout(catchTimer);
+  state.catchup.loading = true;
+  state.catchup.error = null;
   try {
-    const data = await api('GET', '/inbox');
-    state.inbox.mentions = data.mentions;
-    state.inbox.rooms = data.rooms;
+    const data = await api('GET', '/catchup');
+    state.catchup.items = data.items;
+    state.catchup.rooms = data.rooms;
+    state.catchup.more = data.more;
   } catch (err) {
-    state.inbox.error = err.message;
+    state.catchup.error = err.message;
   }
-  state.inbox.loading = false;
-  if (state.view === 'inbox') renderMessages();
+  state.catchup.loading = false;
+  if (state.view === 'home') {
+    renderHead();
+    renderMessages();
+  }
+}
+
+/** Asks again in a moment, while the page is open: several things often change at once. */
+function refreshCatchup() {
+  if (state.view !== 'home') return;
+  clearTimeout(catchTimer);
+  catchTimer = setTimeout(loadCatchup, 250);
+}
+
+const catchDrafts = new Map(); // roomId -> an answer being typed on the catch-up page
+
+/** Answers from the catch-up page. Posting moves your read marker past what you answered. */
+async function replyFromCatchup(roomId, text) {
+  try {
+    await api('POST', `/rooms/${roomId}/messages`, { body: text });
+  } catch (err) {
+    toast(err.message);
+    return false;
+  }
+  const room = findRoom(roomId);
+  if (room) clearCounts(room);
+  catchDrafts.delete(roomId);
+  renderNav();
+  await loadCatchup();
+  return true;
+}
+
+// --------------------------------------------------------------------- topics
+
+/** Every topic of a room, for its board. */
+async function loadBoard(roomId) {
+  const board = state.boards.get(roomId) ?? { list: [], loaded: false, error: null };
+  state.boards.set(roomId, board);
+  board.error = null;
+  try {
+    const { threads } = await api('GET', `/rooms/${roomId}/threads`);
+    board.list = threads;
+    board.loaded = true;
+  } catch (err) {
+    board.error = err.message;
+  }
+  if (state.boardId === roomId) renderMessages();
+}
+
+/** The row a board holds for a topic, if any board we hold lists it. */
+function topicRow(threadId) {
+  for (const board of state.boards.values()) {
+    const row = board.list.find((item) => item.id === threadId);
+    if (row) return row;
+  }
+  return null;
+}
+
+/** Keeps a board current with what we were told about one of its topics. */
+function noteTopic(thread, { added = false } = {}) {
+  const row = topicRow(thread.id);
+  if (row) Object.assign(row, thread);
+  else if (added && state.boards.has(thread.parentId)) loadBoard(thread.parentId); // a new one comes with who started it
+  if (state.boardId === thread.parentId) renderMessages();
+}
+
+function openNewTopic(room) {
+  openDialog(`New topic in ≈ ${room.name}`, (body, close) => {
+    const title = h('input', { type: 'text', maxlength: '80', required: true, autocomplete: 'off', placeholder: 'What is it about?' });
+    const words = h('textarea', {
+      rows: '6', maxlength: String(state.limits.messageLength), required: true,
+      placeholder: 'Say what you need, or what you found. Formatting works as in any message.',
+    });
+    const error = h('p', { class: 'form-error', role: 'alert', hidden: true });
+    const submit = h('button', { class: 'btn primary', type: 'submit' }, 'Start topic');
+    body.append(h('form', {
+      class: 'form',
+      onsubmit: async (event) => {
+        event.preventDefault();
+        const name = title.value.trim();
+        const text = words.value.trim();
+        if (!name || !text || submit.disabled) return;
+        submit.disabled = true;
+        error.hidden = true;
+        try {
+          const { message } = await api('POST', `/rooms/${room.id}/messages`, { body: text });
+          const { thread } = await api('POST', `/messages/${message.id}/thread`, { name });
+          state.thread = rememberThread(thread) ?? thread;
+          close();
+          navigate(`#/s/${thread.spaceId}/r/${thread.parentId}/t/${thread.id}`);
+        } catch (err) {
+          error.textContent = err.message;
+          error.hidden = false;
+          submit.disabled = false;
+        }
+      },
+    },
+      h('label', null, 'Title', title),
+      h('label', null, 'First message', words),
+      h('p', { class: 'muted' }, 'It is posted in the room\'s chat with its title, and replies gather under it.'),
+      error,
+      h('div', { class: 'row end' }, submit)));
+    title.focus();
+  });
+}
+
+/** Whether you may say which reply answers a topic: you started it, wrote its first message, or manage messages. */
+const mayAnswer = (thread) => thread.createdBy === state.me.id || rootOf(thread)?.author.id === state.me.id || roomCan(P.MANAGE_MESSAGES);
+
+async function setAnswer(thread, messageId) {
+  try {
+    const { thread: updated } = messageId === null
+      ? await api('DELETE', `/threads/${thread.id}/answer`)
+      : await api('PUT', `/threads/${thread.id}/answer`, { messageId });
+    rememberThread(updated);
+    noteTopic(updated);
+    renderHead();
+    renderMessages();
+  } catch (err) {
+    toast(err.message);
+  }
 }
 
 // -------------------------------------------------------------------- theme
@@ -472,6 +635,7 @@ function renderAuthMode() {
 }
 
 function showAuth() {
+  clearPanes();
   $('shell').hidden = true;
   $('auth').hidden = false;
   document.title = 'Harmonize';
@@ -535,7 +699,7 @@ function applyMe(data) {
   state.dms = new Map(data.dms.map((dm) => [dm.roomId, dm]));
   for (const dm of data.dms) know(dm.user);
   for (const participants of Object.values(data.voice ?? {})) learnCallers(participants);
-  voice.applySnapshot(data.voice, data.rtc);
+  voice.applySnapshot(data.voice, data.rtc, data.pingArt);
 }
 
 async function enter() {
@@ -544,6 +708,7 @@ async function enter() {
   $('auth').hidden = true;
   $('shell').hidden = false;
   route();
+  syncPanes();
   connect();
 }
 
@@ -646,6 +811,8 @@ async function loadOlder(roomId) {
 function markRead(roomId, force = false) {
   const room = findRoom(roomId);
   const last = state.messages.get(roomId)?.list.at(-1);
+  const row = topicRow(roomId);
+  if (row && row !== room) clearCounts(row);
   if (!room || (!force && room.unread === 0 && !room.mentions)) return;
   clearCounts(room);
   renderNav();
@@ -653,6 +820,13 @@ function markRead(roomId, force = false) {
 }
 
 // ------------------------------------------------------------------ routing
+
+// Which page of a room was used last: its topics or its chat.
+const roomViews = loadJson('harmonize.roomViews', {});
+const chatHash = (room) => `#/s/${room.spaceId}/r/${room.id}`;
+const boardHash = (room) => `${chatHash(room)}/topics`;
+/** Where a room opens: the page of it used last; before that its topics if it has any, else its chat. A voice room has only chat. */
+const roomHref = (room) => (room.kind === 'voice' || (roomViews[room.id] ?? (room.topics > 0 ? 'topics' : 'chat')) === 'chat' ? chatHash(room) : boardHash(room));
 
 const lastRooms = (() => {
   try {
@@ -667,10 +841,9 @@ function parseHash() {
   if (parts[0] === 's') {
     return {
       kind: 'space', spaceId: Number(parts[1]), roomId: parts[2] === 'r' ? Number(parts[3]) : null,
-      threadId: parts[4] === 't' ? Number(parts[5]) : null,
+      threadId: parts[4] === 't' ? Number(parts[5]) : null, board: parts[4] === 'topics',
     };
   }
-  if (parts[0] === 'inbox') return { kind: 'inbox' };
   if (parts[0] === 'dm') return { kind: 'dm', roomId: parts[1] ? Number(parts[1]) : null };
   if (parts[0] === 'invite' && parts[1]) return { kind: 'invite', code: parts[1] };
   return { kind: 'home' };
@@ -692,67 +865,77 @@ function route() {
     openInvite(code);
   }
 
-  let view = 'space';
+  let view = 'home';
   let spaceId = null;
   let roomId = null;
   let parentId = null;
   let thread = null;
+  let boardId = null;
 
-  if (target.kind === 'inbox') {
-    view = 'inbox';
-  } else if (target.kind === 'dm' || (target.kind === 'home' && state.spaces.size === 0 && state.dms.size > 0)) {
+  if (target.kind === 'dm' && state.dms.has(target.roomId)) {
     view = 'dm';
-    roomId = state.dms.has(target.roomId) ? target.roomId : null;
-  } else {
-    const space = (target.kind === 'space' && state.spaces.get(target.spaceId))
-      || state.spaces.get(state.spaceId)
-      || state.spaces.values().next().value;
-    if (space) {
-      spaceId = space.id;
-      const room = space.rooms.find((item) => item.id === target.roomId)
-        ?? space.rooms.find((item) => item.id === lastRooms[space.id])
-        ?? space.rooms[0];
-      roomId = room?.id ?? null;
-      if (room && target.kind === 'space' && target.threadId) {
-        thread = space.threads.find((item) => item.id === target.threadId)
-          ?? (state.thread?.id === target.threadId ? state.thread : null);
-        if (thread && thread.parentId === room.id) {
-          parentId = room.id;
-          roomId = thread.id;
-        } else {
-          thread = null;
-          fetchThread(target.threadId); // comes back here once it is known
-        }
+    roomId = target.roomId;
+  } else if (target.kind === 'space' && state.spaces.has(target.spaceId)) {
+    const space = state.spaces.get(target.spaceId);
+    view = 'space';
+    spaceId = space.id;
+    const room = space.rooms.find((item) => item.id === target.roomId)
+      ?? space.rooms.find((item) => item.id === lastRooms[space.id])
+      ?? space.rooms[0];
+    roomId = room?.id ?? null;
+    if (room && target.threadId) {
+      thread = space.threads.find((item) => item.id === target.threadId)
+        ?? (state.thread?.id === target.threadId ? state.thread : null);
+      if (thread && thread.parentId === room.id) {
+        parentId = room.id;
+        roomId = thread.id;
+      } else {
+        thread = null;
+        fetchThread(target.threadId); // comes back here once it is known
       }
+    } else if (room && room.kind !== 'voice' && (target.board || (target.roomId !== room.id && roomHref(room) !== chatHash(room)))) {
+      // The topics of a room: asked for, or how the room opens when a space was named without one.
+      boardId = room.id;
+      roomId = null;
     }
   }
 
-  const canonical = view === 'inbox' ? '#/inbox'
-    : view === 'dm' ? (roomId ? `#/dm/${roomId}` : '#/dm')
-      : spaceId ? `#/s/${spaceId}${roomId ? `/r/${parentId ?? roomId}` : ''}${parentId ? `/t/${roomId}` : ''}` : '#/';
+  const canonical = view === 'dm' ? `#/dm/${roomId}`
+    : view === 'space' ? `#/s/${spaceId}${boardId ? `/r/${boardId}/topics` : roomId ? `/r/${parentId ?? roomId}${parentId ? `/t/${roomId}` : ''}` : ''}`
+      : '#/';
   if (location.hash !== canonical) history.replaceState(null, '', canonical);
 
-  const changed = state.view !== view || state.spaceId !== spaceId || state.roomId !== roomId;
+  const changed = state.view !== view || state.spaceId !== spaceId || state.roomId !== roomId || state.boardId !== boardId;
   state.view = view;
   state.spaceId = spaceId;
   state.roomId = roomId;
   state.parentId = parentId;
   state.thread = thread;
+  state.boardId = boardId;
   if (changed) {
     state.editing = null;
     state.replyTo = null;
     state.uploads = [];
     state.suggest = null;
     $('jumpBtn').hidden = true;
-    $('shell').classList.remove('nav-open', 'members-open');
+    closePanels();
   }
-  if (view === 'space' && roomId) {
-    lastRooms[spaceId] = parentId ?? roomId;
+  if (view === 'space' && !parentId && (boardId || roomId)) {
+    const kind = boardId ? 'topics' : 'chat';
+    if (roomViews[boardId ?? roomId] !== kind) {
+      roomViews[boardId ?? roomId] = kind;
+      store('harmonize.roomViews', JSON.stringify(roomViews));
+    }
+  }
+  if (view === 'space' && (roomId || boardId)) {
+    lastRooms[spaceId] = parentId ?? roomId ?? boardId;
     store('harmonize.lastRooms', JSON.stringify(lastRooms));
   }
 
   renderAll({ bottom: changed });
-  if (view === 'inbox' && (changed || state.inbox.mentions === null)) loadInbox();
+  if (view === 'home' && (changed || state.catchup.items === null)) loadCatchup();
+  if (boardId && (changed || !state.boards.get(boardId)?.loaded)) loadBoard(boardId);
+  if (PANE) host()?.paneMoved(window.frameElement, location.hash);
   if (thread) loadRoot(thread);
   if (view === 'space' && spaceId && !state.members.has(spaceId)) loadMembers(spaceId);
   if (roomId) {
@@ -779,25 +962,36 @@ function renderAll(options) {
 
 const roomUnread = (rooms) => rooms.reduce((sum, room) => sum + room.unread, 0);
 
+const short = (count) => (count > 99 ? '99+' : String(count));
+
 function renderNav() {
   renderSidebar();
   // The title counts only what calls on you: by name, or in a conversation.
   const calls = totalCalls();
+  const unread = totalUnread();
   document.title = calls > 0 ? `(${calls}) Harmonize` : 'Harmonize';
-  fill($('dockCount'), calls > 0 ? (calls > 99 ? '99+' : String(calls)) : '');
-  $('dockCount').hidden = calls === 0;
+  for (const id of ['homeCount', 'dockCount']) {
+    const count = $(id);
+    count.textContent = calls > 0 ? `@${short(calls)}` : unread > 0 ? short(unread) : '';
+    count.hidden = calls === 0 && unread === 0;
+    count.classList.toggle('mention', calls > 0);
+    count.setAttribute('aria-label', calls > 0 ? `${calls} that call on you, ${unread} unread` : `${unread} unread`);
+  }
+  if (state.view === 'home') $('homeLink').setAttribute('aria-current', 'page');
+  else $('homeLink').removeAttribute('aria-current');
 }
 
 function renderUser() {
-  fill($('userBtn'),
+  fill($('userBtn'), avatar(state.me, 'small'), h('span', { class: 'sr' }, `${state.me.displayName}: your profile and status`));
+  $('userBtn').title = 'Your profile and status';
+  fill($('userChip'),
     avatar(state.me, 'small'),
     h('span', { class: 'who' }, h('strong', null, state.me.displayName), h('small', null, statusLine(state.me))));
-  $('userBtn').title = 'Your profile and status';
+  $('userChip').title = 'Your profile and status';
 }
 
 /** How much is waiting. Messages that call on you are counted apart and marked with @. */
 function badge(unread, mentions = 0) {
-  const short = (count) => (count > 99 ? '99+' : count);
   if (mentions > 0) {
     return h('span', { class: 'badge mention', 'aria-label': `${mentions} that mention you, ${unread} unread` }, `@${short(mentions)}`);
   }
@@ -813,13 +1007,13 @@ function toggleFold(key) {
 
 function roomRow(space, room, { where = false } = {}) {
   const due = waiting(room);
-  const here = room.id === (state.parentId ?? state.roomId);
+  const here = room.id === hereId();
   const quiet = levelOf(room) === 'none';
   const closedOff = (room.overrides ?? []).some((entry) => entry.roleId === 0 && has(entry.deny, P.VIEW));
   const inVoice = voice.peopleIn(room.id).length;
   return h('a', {
     class: `room-link${here && !state.parentId ? ' active' : ''}${due.unread || due.calls ? ' unread' : ''}${quiet ? ' quiet' : ''}`,
-    href: `#/s/${space.id}/r/${room.id}`,
+    href: roomHref(room),
     'aria-current': here && !state.parentId ? 'page' : null,
     title: [room.kind === 'voice' && 'Voice room', closedOff && 'Private room', quiet && 'Notifications off', room.favourite && 'Favourite'].filter(Boolean).join(' · ') || null,
   },
@@ -831,6 +1025,10 @@ function roomRow(space, room, { where = false } = {}) {
     !where && room.favourite && h('span', { class: 'mark' }, icon('star'), h('span', { class: 'sr' }, 'Favourite')),
     quiet && h('span', { class: 'mark' }, icon('quiet'), h('span', { class: 'sr' }, 'Notifications off')),
     badge(due.unread, due.calls),
+    !where && canBeside() && h('button', {
+      class: 'icon-btn', type: 'button', title: 'Open beside', 'aria-label': `Open ${room.name} beside`,
+      onclick: (event) => { event.preventDefault(); closePanels(); openBeside(roomHref(room)); },
+    }, icon('columns')),
     !where && h('button', {
       class: 'icon-btn', type: 'button', title: 'Room options', 'aria-label': `Options for ${room.name}`,
       onclick: (event) => { event.preventDefault(); openRoomDialog(space, room); },
@@ -863,7 +1061,7 @@ function spaceSection(space) {
   const brief = folded || state.onlyNew; // only what needs you
   const threadsOf = (room) => space.threads.filter((thread) => thread.parentId === room.id && !thread.closed);
   const hasNew = (room) => isNew(room) || threadsOf(room).some(isNew) || voice.peopleIn(room.id).length > 0; // a call under way counts as news
-  const here = (room) => current && room.id === (state.parentId ?? state.roomId);
+  const here = (room) => current && room.id === hereId();
   const wanted = (room) => !brief || here(room) || hasNew(room);
   const rows = (rooms) => rooms.flatMap((room) => [
     roomRow(space, room),
@@ -903,18 +1101,17 @@ function spaceSection(space) {
     !brief && space.rooms.length === 0 && h('p', { class: 'side-hint' }, manage ? 'No rooms yet. Add the first one with the plus above.' : 'No rooms here yet.'));
 }
 
-/** The one list: the inbox, favourites, conversations, then every space with its rooms. */
+/** The list of places: favourites, conversations, then every space with its rooms. */
 function renderSidebar() {
   const side = $('sidebar');
   const spaces = [...state.spaces.values()];
-  const calls = totalCalls();
   const setFilter = (onlyNew) => {
     state.onlyNew = onlyNew;
     store('harmonize.onlyNew', onlyNew ? '1' : null);
     renderSidebar();
   };
   const favourites = spaces.flatMap((space) => space.rooms
-    .filter((room) => room.favourite && (!state.onlyNew || isNew(room) || room.id === (state.parentId ?? state.roomId)))
+    .filter((room) => room.favourite && (!state.onlyNew || isNew(room) || room.id === hereId()))
     .map((room) => roomRow(space, room, { where: true })));
   const calling = (dm) => voice.peopleIn(dm.roomId).length > 0;
   const dms = [...state.dms.values()].filter((dm) => !state.onlyNew || dm.unread > 0 || dm.roomId === state.roomId || calling(dm)).map((dm) => h('a', {
@@ -930,8 +1127,6 @@ function renderSidebar() {
   const sections = spaces.map(spaceSection).filter(Boolean);
 
   fill(side,
-    h('a', { class: `room-link${state.view === 'inbox' ? ' active' : ''}${calls > 0 ? ' unread' : ''}`, href: '#/inbox', 'aria-current': state.view === 'inbox' ? 'page' : null },
-      icon('inbox'), h('span', { class: 'name' }, 'Inbox'), badge(0, calls)),
     h('div', { class: 'nav-filter', role: 'group', 'aria-label': 'Which rooms to list' },
       h('button', { type: 'button', 'aria-pressed': String(!state.onlyNew), onclick: () => setFilter(false) }, 'Everything'),
       h('button', { type: 'button', 'aria-pressed': String(state.onlyNew), title: 'Only rooms and conversations with something new', onclick: () => setFilter(true) }, 'Only new')),
@@ -945,28 +1140,74 @@ function renderSidebar() {
   );
 }
 
-const activeRoom = () => (state.view === 'space' ? activeSpace()?.rooms.find((item) => item.id === (state.parentId ?? state.roomId)) ?? null : null);
+/** The room on screen: the one whose chat, topic or list of topics is open. */
+function hereId() {
+  return state.parentId ?? state.roomId ?? state.boardId;
+}
+
+const activeRoom = () => (state.view === 'space' ? activeSpace()?.rooms.find((item) => item.id === hereId()) ?? null : null);
 const activeThread = () => (state.view === 'space' && state.parentId ? state.thread : null);
 const activeDm = () => (state.view === 'dm' ? state.dms.get(state.roomId) ?? null : null);
 
-/** Brings the list back: as a page on a phone, as a column otherwise. */
-function showNav() {
+/** Puts away what slides over the page: the list of places, and the members where they cover the conversation. */
+function closePanels() {
   const shell = $('shell');
-  if (matchMedia('(max-width: 760px)').matches) {
+  shell.classList.remove('nav-open');
+  if (narrow()) {
     shell.classList.remove('members-open');
-    shell.classList.toggle('nav-open');
-  } else {
-    shell.classList.remove('nav-collapsed');
-    store('harmonize.navHidden', null);
+    membersCalled = false;
   }
+  $('placesBtn').setAttribute('aria-expanded', String(shell.classList.contains('nav-pinned')));
 }
+
+/** Shows or hides the list of places. Called up, it slides over the page; pinned, it stays as a column. */
+function togglePlaces(show = !($('shell').classList.contains('nav-open') || $('shell').classList.contains('nav-pinned'))) {
+  const shell = $('shell');
+  if (show) {
+    if (narrow()) {
+      shell.classList.remove('members-open');
+      membersCalled = false;
+    }
+    if (!shell.classList.contains('nav-pinned')) shell.classList.add('nav-open');
+  } else {
+    shell.classList.remove('nav-open', 'nav-pinned');
+    store('harmonize.navPinned', null);
+    $('navPin').setAttribute('aria-pressed', 'false');
+  }
+  $('placesBtn').setAttribute('aria-expanded', String(show));
+  if (show) ($('sidebar').querySelector('.room-link.active') ?? $('sidebar').querySelector('.room-link') ?? $('navHide')).focus();
+}
+
+function pinPlaces(pin) {
+  const shell = $('shell');
+  shell.classList.toggle('nav-pinned', pin);
+  shell.classList.toggle('nav-open', !pin);
+  store('harmonize.navPinned', pin ? '1' : null);
+  $('navPin').setAttribute('aria-pressed', String(pin));
+  $('placesBtn').setAttribute('aria-expanded', 'true');
+}
+
+/** True where the pane is too narrow for the people beside the conversation, so they lie over it. */
+const membersOver = () => getComputedStyle($('members')).position === 'absolute';
+let membersCalled = false; // called up over the conversation, for now
 
 function toggleMembers() {
   const shell = $('shell');
-  if (matchMedia('(max-width: 1040px)').matches) {
-    shell.classList.toggle('members-open');
+  if (narrow()) shell.classList.remove('nav-open');
+  const open = shell.classList.toggle('members-open');
+  // Beside the conversation it is a choice that is kept. Over it, it is called up and put away again.
+  if (membersOver()) membersCalled = open;
+  else store('harmonize.membersOpen', open ? '1' : null);
+}
+
+/** After a pane changes width: the kept choice holds where the people fit beside, and nothing covers the conversation unasked. */
+function settleMembers() {
+  const shell = $('shell');
+  if (membersOver()) {
+    if (!membersCalled) shell.classList.remove('members-open');
   } else {
-    store('harmonize.membersHidden', shell.classList.toggle('members-hidden') ? '1' : null);
+    membersCalled = false;
+    shell.classList.toggle('members-open', store('harmonize.membersOpen') === '1');
   }
 }
 
@@ -976,17 +1217,27 @@ function renderHead() {
   const dm = activeDm();
   const room = activeRoom();
   const thread = activeThread();
+  const board = state.boardId !== null;
   const tools = [
     h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Search messages', title: 'Search', onclick: () => openSearch() }, icon('search')),
-    h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Pinned messages', title: 'Pinned messages', onclick: openPins }, icon('pin')),
+    !board && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Pinned messages', title: 'Pinned messages', onclick: openPins }, icon('pin')),
   ];
   const people = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Show or hide members', title: 'Members', onclick: toggleMembers }, icon('members'));
-  const menu = h('button', { class: 'icon-btn menu-btn', type: 'button', 'aria-label': 'Show the list of rooms', title: 'Rooms and conversations', onclick: showNav }, icon('menu'));
+  // A side pane has no bar above it: its list of places and its way out sit in its own head.
+  const lead = PANE && h('button', {
+    class: 'icon-btn', type: 'button', 'aria-label': 'Places', title: 'Go somewhere else in this pane', onclick: () => togglePlaces(),
+  }, icon('menu'));
+  const tail = PANE
+    ? h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close this pane', title: 'Close this pane', onclick: () => host()?.closePane(window.frameElement) }, icon('close'))
+    : (dm || room) && h('button', {
+      class: 'icon-btn wide-only', type: 'button', 'aria-label': 'Keep this open beside', title: 'Keep this open beside, and go somewhere else here',
+      onclick: () => openBeside(location.hash),
+    }, icon('columns'));
 
-  $('composer').hidden = !dm && !room;
+  $('composer').hidden = (!dm && !room) || board;
   if (dm) {
     fill(head,
-      menu,
+      lead,
       avatar(dm.user, 'small'),
       h('h2', null, dm.user.displayName),
       h('span', { class: 'topic' }, `@${dm.user.username} · ${statusLine(dm.user)}`),
@@ -995,80 +1246,64 @@ function renderHead() {
         title: voice.peopleIn(dm.roomId).length > 0 ? 'Join the call' : 'Start a call', onclick: () => voice.join(dm.roomId),
       }, icon('phone')),
       tools,
+      tail,
     );
     input.placeholder = `Message ${dm.user.displayName}`;
   } else if (room && thread) {
     const keeper = thread.createdBy === state.me.id || roomCan(P.MANAGE_MESSAGES);
     fill(head,
-      menu,
-      h('a', { class: 'crumb', href: `#/s/${room.spaceId}/r/${room.id}`, title: `Back to ≈ ${room.name}` },
-        icon('back'), h('span', null, `≈ ${room.name}`), h('span', { class: 'sr' }, ', back to the room')),
+      lead,
+      h('a', { class: 'crumb', href: boardHash(room), title: `Back to the topics of ≈ ${room.name}` },
+        icon('back'), h('span', null, `≈ ${room.name}`), h('span', { class: 'sr' }, ', back to its topics')),
       h('h2', { class: 'grow', title: thread.name }, icon('thread'), thread.name),
+      thread.answerId && h('button', {
+        class: 'chip-btn on', type: 'button', title: 'Go to the reply marked as the answer', onclick: () => jumpTo(thread.id, thread.answerId),
+      }, icon('check'), 'Answered'),
       thread.closed && h('span', { class: 'role-tag' }, 'Closed'),
       h('button', {
         class: `chip-btn${thread.following ? ' on' : ''}`, type: 'button', 'aria-pressed': String(Boolean(thread.following)),
-        title: thread.following ? 'You hear about new messages here. Select to stop.' : 'Hear about new messages in this thread',
+        title: thread.following ? 'You hear about new replies here. Select to stop.' : 'Hear about new replies in this topic',
         onclick: () => followThread(thread, !thread.following),
       }, thread.following ? 'Following' : 'Follow'),
-      keeper && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Thread options', title: 'Thread options', onclick: () => openThreadDialog(thread) }, icon('settings')),
+      keeper && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Topic options', title: 'Topic options', onclick: () => openThreadDialog(thread) }, icon('settings')),
       tools,
       people,
+      tail,
     );
-    input.placeholder = 'Message this thread';
+    input.placeholder = 'Reply in this topic';
   } else if (room) {
     const talk = room.kind === 'voice';
+    const due = waiting(room);
     fill(head,
-      menu,
+      lead,
       talk ? h('h2', null, icon('voice'), room.name, h('span', { class: 'sr' }, ', voice room')) : h('h2', null, `≈ ${room.name}`),
+      !talk && h('div', { class: 'seg', role: 'group', 'aria-label': 'Pages of this room' },
+        h('a', { href: boardHash(room), 'aria-current': board ? 'page' : null }, 'Topics'),
+        h('a', { href: chatHash(room), 'aria-current': board ? null : 'page' }, 'Chat', board && badge(due.unread, due.calls))),
       h('span', { class: 'topic', title: room.topic }, room.topic || (talk ? 'Voice room' : '')),
-      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Threads in this room', title: 'Threads', onclick: openThreads }, icon('thread')),
       tools,
       people,
+      tail,
     );
     input.placeholder = talk ? `Message ${room.name}` : `Message ≈ ${room.name}`;
-  } else if (state.view === 'inbox') {
-    fill(head, menu, h('h2', null, 'Inbox'), h('span', { class: 'topic' }, 'What is waiting for you, everywhere'));
+  } else if (state.view === 'home') {
+    const { items } = state.catchup;
+    fill(head,
+      lead,
+      h('h2', null, 'Catch up'),
+      h('span', { class: 'topic' }, !items ? 'What is new since you were last here'
+        : items.length === 0 ? 'Nothing is waiting for you'
+          : items.length === 1 ? '1 conversation has something new' : `${items.length + state.catchup.more} conversations have something new`),
+      items?.length > 0 && h('button', { class: 'btn mini', type: 'button', onclick: markAllRead }, 'Mark everything read'),
+      tail,
+    );
   } else {
-    fill(head, menu, h('h2', null, state.view === 'dm' ? 'Direct messages' : 'Harmonize'));
+    fill(head, lead, h('h2', null, activeSpace()?.name ?? 'Harmonize'), h('span', { class: 'topic' }), tail);
   }
 }
 
-/** Every thread under the open room: the ones still open first. Nothing is hidden for being old. */
-function openThreads() {
-  const room = activeRoom();
-  const space = activeSpace();
-  if (!room || !space) return;
-  openDialog(`Threads in ≈ ${room.name}`, async (body, close) => {
-    fill(body, h('p', { class: 'muted' }, 'Loading…'));
-    try {
-      const { threads } = await api('GET', `/rooms/${room.id}/threads`);
-      const row = (thread) => h('article', { class: 'result' },
-        h('div', { class: 'msg-head' },
-          h('span', { class: 'who' }, thread.name),
-          thread.closed && h('span', { class: 'role-tag' }, 'Closed'),
-          thread.following && h('span', { class: 'role-tag' }, 'Following')),
-        h('p', { class: 'muted' },
-          thread.count === 1 ? '1 message' : `${thread.count} messages`,
-          thread.lastAt ? ` · last ${stampFormat.format(thread.lastAt)}` : ''),
-        h('div', { class: 'row end' }, h('button', {
-          class: 'btn mini', type: 'button',
-          onclick: () => {
-            close();
-            state.thread = rememberThread(thread) ?? thread;
-            navigate(`#/s/${space.id}/r/${room.id}/t/${thread.id}`);
-          },
-        }, 'Open')));
-      fill(body, threads.length === 0
-        ? h('p', { class: 'muted' }, 'No threads yet. Start one from any message: it keeps a side conversation out of the room.')
-        : threads.map(row));
-    } catch (err) {
-      fill(body, h('p', { class: 'form-error', role: 'alert' }, err.message));
-    }
-  });
-}
-
 function openThreadDialog(thread) {
-  openDialog('Thread', (body, close) => {
+  openDialog('Topic', (body, close) => {
     const act = async (run) => {
       try {
         await run();
@@ -1080,30 +1315,32 @@ function openThreadDialog(thread) {
       formNode([{ name: 'name', label: 'Name', max: 80, value: thread.name }], 'Rename', async ({ name }) => {
         const { thread: updated } = await api('PATCH', `/threads/${thread.id}`, { name });
         rememberThread(updated);
+        noteTopic(updated);
         close();
         renderAll();
       }),
       h('hr'),
       h('p', { class: 'muted' }, thread.closed
-        ? 'This thread is closed. Nobody can post in it until it is reopened.'
-        : 'Closing a thread keeps what was said and stops new messages. It stays in the room\'s list of threads.'),
+        ? 'This topic is closed. Nobody can post in it until it is reopened.'
+        : 'Closing a topic keeps what was said and stops new replies. It stays in the room\'s list of topics.'),
       h('div', { class: 'row wrap' },
         h('button', {
           class: 'btn', type: 'button',
           onclick: () => act(async () => {
             const { thread: updated } = await api('PATCH', `/threads/${thread.id}`, { closed: !thread.closed });
             rememberThread(updated);
+            noteTopic(updated);
             close();
             renderAll();
           }),
-        }, thread.closed ? 'Reopen thread' : 'Close thread'),
+        }, thread.closed ? 'Reopen topic' : 'Close topic'),
         h('button', {
           class: 'btn danger', type: 'button',
           onclick: () => act(async () => {
-            if (!(await confirmDialog('Delete this thread?', 'Everything said in it will be gone for good. The message it hangs off stays.', 'Delete thread'))) return;
+            if (!(await confirmDialog('Delete this topic?', 'Every reply in it will be gone for good. Its first message stays in the chat.', 'Delete topic'))) return;
             await api('DELETE', `/threads/${thread.id}`);
           }),
-        }, 'Delete thread')),
+        }, 'Delete topic')),
     );
   });
 }
@@ -1148,6 +1385,10 @@ function renderMembers() {
   });
   const rest = online.filter((member) => !placed.has(member.id));
   fill(panel,
+    // Where the panel lies over the conversation it covers the button that opened it, so it carries its own way out.
+    h('div', { class: 'members-top' },
+      h('strong', null, 'People'),
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Hide members', title: 'Hide members', onclick: toggleMembers }, icon('close'))),
     groups,
     rest.length > 0 && h('div', { class: 'side-label' }, 'Online', h('span', null, rest.length)),
     rest.map((member) => row(member, true)),
@@ -1244,21 +1485,34 @@ function renderMessages({ bottom = false, keepOffset = false } = {}) {
   const roomId = state.roomId;
   const previous = { height: box.scrollHeight, top: box.scrollTop, bottom: atBottom(box) };
   const editorFocused = Boolean(document.activeElement?.closest?.('.msg-edit'));
+  // A page (catching up, a room's topics) is read from the top, and is not a log of messages.
+  const page = state.view === 'home' || state.boardId !== null;
+  const answering = document.activeElement?.closest?.('.catch-reply');
+  const held = answering && { room: answering.dataset.room, at: document.activeElement.selectionStart };
+  box.setAttribute('role', page ? 'region' : 'log');
+  box.setAttribute('aria-live', page ? 'off' : 'polite');
+  box.setAttribute('aria-label', state.view === 'home' ? 'Catch up' : state.boardId !== null ? 'Topics' : 'Messages');
 
   const nodes = [];
   const target = state.messages.get(roomId);
   const dm = activeDm();
   const room = activeRoom();
 
-  if (state.view === 'inbox') {
-    nodes.push(inboxNode(moduleCtx));
+  if (state.view === 'home') {
+    nodes.push(catchupNode(viewCtx()));
+  } else if (state.boardId !== null) {
+    nodes.push(room ? boardNode({
+      ...viewCtx(), room, board: state.boards.get(room.id),
+      canStart: roomCan(P.THREADS) && roomCan(P.SEND),
+      newTopic: () => openNewTopic(room),
+      reload: () => loadBoard(room.id),
+    }) : null);
   } else if (!roomId) {
-    nodes.push(state.view === 'dm'
-      ? h('div', { class: 'empty' }, h('h3', null, 'Your direct messages'), h('p', null, 'Choose a conversation on the left.'))
-      : h('div', { class: 'empty' },
-        h('h3', null, 'Welcome to Harmonize'),
-        h('p', null, 'Create a space for your people, or join one with an invite link.'),
-        h('button', { class: 'btn primary', type: 'button', onclick: openAddSpace }, 'Create or join a space')));
+    const space = activeSpace();
+    nodes.push(h('div', { class: 'empty' },
+      h('h3', null, space ? space.name : 'Harmonize'),
+      h('p', null, space && spaceCan(space, P.MANAGE_ROOMS) ? 'This space has no rooms yet.' : 'There are no rooms here that you can see.'),
+      space && spaceCan(space, P.MANAGE_ROOMS) && h('button', { class: 'btn primary', type: 'button', onclick: () => openRoomDialog(space) }, 'Add the first room')));
   } else if (!target) {
     nodes.push(h('div', { class: 'empty' },
       h('p', null, 'Messages could not be loaded.'),
@@ -1274,7 +1528,7 @@ function renderMessages({ bottom = false, keepOffset = false } = {}) {
       nodes.push(h('div', { class: 'intro' },
         h('h3', null, dm ? dm.user.displayName : thread ? thread.name : room?.kind === 'voice' ? room.name : `≈ ${room?.name ?? ''}`),
         h('p', null, dm ? `This is the start of your conversation with ${dm.user.displayName}.`
-          : thread ? `A thread in ≈ ${room?.name ?? ''}. It started from this message:`
+          : thread ? `A topic in ≈ ${room?.name ?? ''}. It started from this message:`
             : room?.kind === 'voice' ? 'The chat of this voice room starts here. It stays after the call ends.' : 'This is the start of the room.'),
         thread && (root
           ? h('blockquote', { class: 'thread-root' },
@@ -1283,7 +1537,7 @@ function renderMessages({ bottom = false, keepOffset = false } = {}) {
               h('time', { datetime: new Date(root.createdAt).toISOString() }, stampFormat.format(root.createdAt))),
             root.body && h('div', { class: 'msg-body' }, format(root.body, mentionContext(root, namesInRoom()))),
             root.attachments.length > 0 && h('p', { class: 'muted' }, root.attachments.length === 1 ? `1 file: ${root.attachments[0].name}` : `${root.attachments.length} files`),
-            h('a', { class: 'link', href: `#/s/${thread.spaceId}/r/${thread.parentId}` }, `Back to ≈ ${room?.name ?? 'the room'}`))
+            h('a', { class: 'link', href: `#/s/${thread.spaceId}/r/${thread.parentId}/topics` }, `Back to the topics of ≈ ${room?.name ?? 'the room'}`))
           : h('p', { class: 'muted' }, thread.rootMessageId ? 'Loading…' : 'That message has since been deleted.'))));
     }
     const names = namesInRoom();
@@ -1299,8 +1553,17 @@ function renderMessages({ bottom = false, keepOffset = false } = {}) {
   }
 
   fill(box, nodes);
-  watchPolls(state.view !== 'inbox' && target?.loaded ? target.list : []);
-  if (bottom || (previous.bottom && !keepOffset)) box.scrollTop = box.scrollHeight;
+  watchPolls(!page && target?.loaded ? target.list : []);
+  if (page) {
+    box.scrollTop = bottom ? 0 : previous.top;
+    if (held) {
+      const again = box.querySelector(`.catch-reply[data-room="${held.room}"] input`);
+      if (again) {
+        again.focus();
+        again.setSelectionRange(held.at, held.at);
+      }
+    }
+  } else if (bottom || (previous.bottom && !keepOffset)) box.scrollTop = box.scrollHeight;
   else if (keepOffset) box.scrollTop = box.scrollHeight - previous.height + previous.top;
   else box.scrollTop = previous.top;
 
@@ -1335,6 +1598,9 @@ function messageNode(message, grouped, names) {
   const editing = state.editing?.id === message.id;
   const calledOn = !mine && (message.mentionsAll || message.mentions.includes(state.me.id));
   const hasReacted = (emoji) => message.reactions.some((reaction) => reaction.emoji === emoji && reaction.userIds.includes(state.me.id));
+  // In a topic, one reply can be marked as the answer.
+  const topic = state.parentId ? state.thread : null;
+  const isAnswer = Boolean(topic) && topic.answerId === message.id;
 
   const parent = message.replyTo && h('button', {
     class: 'reply-ref', type: 'button', title: 'Go to the message this answers',
@@ -1378,11 +1644,12 @@ function messageNode(message, grouped, names) {
 
   const thread = message.thread && !state.parentId && h('button', {
     class: 'thread-chip', type: 'button', onclick: () => openThreadOn(message),
-    title: 'Open this thread',
+    title: 'Open this topic',
   },
-    icon('thread'),
+    icon(message.thread.answered ? 'check' : 'thread'),
     h('span', { class: 'name' }, message.thread.name),
-    h('span', { class: 'count' }, message.thread.count === 1 ? '1 message' : `${message.thread.count} messages`),
+    h('span', { class: 'count' }, message.thread.count === 1 ? '1 reply' : `${message.thread.count} replies`),
+    message.thread.answered && h('span', { class: 'role-tag answered' }, 'Answered'),
     message.thread.lastAt && h('span', { class: 'last' }, `last ${stampFormat.format(message.thread.lastAt)}`),
     message.thread.closed && h('span', { class: 'role-tag' }, 'Closed'));
 
@@ -1412,9 +1679,14 @@ function messageNode(message, grouped, names) {
     }, icon('react')),
     roomCan(P.SEND) && h('button', { class: 'icon-btn', type: 'button', title: 'Reply', 'aria-label': 'Reply', onclick: () => startReply(message) }, icon('reply')),
     threadable && h('button', {
-      class: 'icon-btn', type: 'button', title: message.thread ? 'Open thread' : 'Start a thread', 'aria-label': message.thread ? 'Open thread' : 'Start a thread',
+      class: 'icon-btn', type: 'button', title: message.thread ? 'Open topic' : 'Start a topic from this', 'aria-label': message.thread ? 'Open topic' : 'Start a topic from this',
       onclick: () => openThreadOn(message),
     }, icon('thread')),
+    topic && mayAnswer(topic) && h('button', {
+      class: 'icon-btn', type: 'button', title: isAnswer ? 'Not the answer after all' : 'Mark as the answer',
+      'aria-label': isAnswer ? 'Not the answer after all' : 'Mark as the answer', 'aria-pressed': String(isAnswer),
+      onclick: () => setAnswer(topic, isAnswer ? null : message.id),
+    }, icon('check')),
     canPin() && h('button', {
       class: 'icon-btn', type: 'button', title: message.pinned ? 'Unpin' : 'Pin', 'aria-label': message.pinned ? 'Unpin message' : 'Pin message',
       'aria-pressed': String(message.pinned), onclick: () => pin(message, !message.pinned),
@@ -1427,7 +1699,7 @@ function messageNode(message, grouped, names) {
   const colour = member && roleColour(space, member);
   if (colour) who.style.color = colour;
 
-  return h('article', { class: `msg${grouped ? ' grouped' : ''}${calledOn ? ' mentioned' : ''}`, dataset: { id: message.id } },
+  return h('article', { class: `msg${grouped ? ' grouped' : ''}${calledOn ? ' mentioned' : ''}${isAnswer ? ' answer' : ''}`, dataset: { id: message.id } },
     grouped ? h('span', { class: 'stamp' }, time.replace(/\s?[AP]M$/i, '')) : avatar(message.author, '', { presence: false }),
     h('div', null,
       parent,
@@ -1435,6 +1707,7 @@ function messageNode(message, grouped, names) {
         who,
         h('time', { datetime: new Date(message.createdAt).toISOString() }, time),
         message.pinned && h('span', { class: 'pin-tag' }, icon('pin'), 'Pinned')),
+      isAnswer && h('div', { class: 'answer-tag' }, icon('check'), 'Marked as the answer'),
       body,
       poll,
       files,
@@ -2203,7 +2476,7 @@ function openRoomDialog(space, room = null) {
           star,
           h('button', { class: 'btn', type: 'button', onclick: () => { markRoomRead(room.id); close(); } }, 'Mark read'),
           h('a', { class: 'btn', href: `/api/rooms/${room.id}/export`, download: '' }, icon('download'), 'Save a copy')),
-        h('p', { class: 'muted' }, 'Favourites are kept in your inbox. "Save a copy" downloads everything said in this room as a text file you can keep.'),
+        h('p', { class: 'muted' }, 'Favourites are kept on the catch-up page. "Save a copy" downloads everything said in this room as a text file you can keep.'),
       ]);
     }
     if (!manage) return;
@@ -2482,7 +2755,7 @@ function placeName(roomId, context) {
   return space && space.id !== state.spaceId ? `${room} · ${space.name}` : room;
 }
 
-/** A message shown outside its room: in the pinned list, in search results or in the inbox. */
+/** A message shown outside its room: in the pinned list or in search results. */
 function resultNode(message, close, extra, context = null) {
   const count = message.attachments.length;
   const where = placeName(message.roomId, context);
@@ -2766,6 +3039,12 @@ function onEvent(event) {
     case 'message.new': {
       const { message } = event;
       const room = findRoom(message.roomId);
+      // A topic nobody here follows still counts on its room's board.
+      const row = topicRow(message.roomId);
+      if (row && row !== room && message.author.id !== state.me.id && state.roomId !== message.roomId) {
+        row.unread += 1;
+        if (state.boardId === row.parentId) renderMessages();
+      }
       if (!room) break;
       clearTyping(message.roomId, message.author.id);
       addMessage(message);
@@ -2779,10 +3058,8 @@ function onEvent(event) {
         if (message.mentionsAll || direct) room.mentions = (room.mentions ?? 0) + 1;
         if (direct) room.direct = (room.direct ?? 0) + 1;
         renderNav();
-        if (state.view === 'inbox') {
-          if (message.mentionsAll || direct) loadInbox();
-          else renderMessages();
-        }
+        if (state.boardId !== null) renderHead();
+        refreshCatchup();
       }
       break;
     }
@@ -2792,12 +3069,18 @@ function onEvent(event) {
     case 'thread.new':
     case 'thread.update': {
       // What everyone is told about a thread; what is yours alone (unread, following) is kept.
+      noteTopic(event.thread, { added: event.type === 'thread.new' });
+      if (event.type === 'thread.new') {
+        const parent = findRoom(event.thread.parentId);
+        if (parent) parent.topics = (parent.topics ?? 0) + 1;
+      }
       const known = findRoom(event.thread.id);
       if (!known) break;
       rememberThread(event.thread);
       renderNav();
       if (state.roomId === event.thread.id) {
         renderHead();
+        renderMessages();
         renderComposer();
       }
       break;
@@ -2819,13 +3102,18 @@ function onEvent(event) {
       const space = state.spaces.get(event.spaceId);
       if (!space) break;
       space.threads = space.threads.filter((thread) => thread.id !== event.id);
+      const board = state.boards.get(event.parentId);
+      if (board) board.list = board.list.filter((thread) => thread.id !== event.id);
+      const parent = space.rooms.find((room) => room.id === event.parentId);
+      if (parent?.topics > 0) parent.topics -= 1;
+      if (state.boardId === event.parentId) renderMessages();
       state.messages.delete(event.id);
       state.typing.delete(event.id);
       if (state.thread?.id === event.id) {
         state.thread = null;
         if ($('dialog').open) $('dialog').close();
-        toast('That thread was deleted.');
-        navigate(`#/s/${event.spaceId}/r/${event.parentId}`);
+        toast('That topic was deleted.');
+        navigate(`#/s/${event.spaceId}/r/${event.parentId}/topics`);
       } else {
         renderNav();
       }
@@ -2853,7 +3141,7 @@ function onEvent(event) {
       const space = state.spaces.get(event.spaceId);
       if (space) removeEmoji(space, event.id);
       forgetEmoji(event.id);
-      if (state.view !== 'inbox') renderMessages();
+      if (state.view !== 'home') renderMessages();
       break;
     }
     case 'room.new':
@@ -2936,10 +3224,163 @@ function onEvent(event) {
 // What the dialogs and views in other files need from here.
 const moduleCtx = {
   api, state, toast, openDialog, confirmDialog, reloadSpace, navigate,
-  waiting, hashFor, badge, avatar, resultNode, openSearch, openPersonById,
-  markRoomRead, markSpaceRead, markAllRead, reloadInbox: loadInbox,
+  waiting, hashFor, roomHref, badge, avatar, resultNode, openSearch, openPersonById,
+  markRoomRead, markSpaceRead, markAllRead,
   addMessage, applyPoll, nameOf, redraw: () => renderMessages(),
 };
+
+/** What the pages in views.js need from the rest of the app. */
+function viewCtx() {
+  return {
+    state, hashFor, badge, avatar, waiting, excerpt, roomHref,
+    stamp: (at) => stampFormat.format(at),
+    drafts: catchDrafts,
+    bodyNode(message, context) {
+      const spaceId = findRoom(message.roomId)?.spaceId ?? context?.[message.roomId]?.spaceId;
+      const dm = state.dms.get(message.roomId);
+      const people = (spaceId && state.members.get(spaceId)) || (dm ? [dm.user, state.me] : [state.me]);
+      return format(message.body, mentionContext(message, new Map(people.map((person) => [person.username, person]))));
+    },
+    canSend(roomId, context) {
+      const info = context?.[roomId];
+      return canIn(info?.parentId ?? roomId, P.SEND);
+    },
+    reply: replyFromCatchup,
+    reload: loadCatchup,
+    redraw: () => renderMessages(),
+    remember: (thread) => { state.thread = rememberThread({ ...thread }) ?? thread; },
+    markRoomRead, openAddSpace, canBeside, openBeside,
+    showPlaces: () => togglePlaces(true),
+    // A link on a page opens in the pane that has the focus, as a place chosen from the list does.
+    follow(event, href) {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (!focusedFrame()) return;
+      event.preventDefault();
+      goTo(href);
+    },
+  };
+}
+
+// ---------------------------------------------------------------------- panes
+
+// Up to two more places can be open beside the main one. Each is this app again in a frame,
+// so it keeps its own place, scroll and draft; the window decides how many fit.
+const MAX_SIDE = 2;
+const PANE_MIN = 400;
+const sidePanes = { saved: PANE ? [] : loadJson('harmonize.panes', []).filter((hash) => typeof hash === 'string').slice(0, MAX_SIDE), frames: [], focus: null };
+
+/** How many side panes there is room for right now. */
+function sideRoom() {
+  if (PANE || narrow() || $('shell').hidden) return 0;
+  const callPane = $('callPane');
+  const call = !callPane.hidden && !callPane.classList.contains('small') ? 1 : 0;
+  return Math.max(0, Math.min(MAX_SIDE, Math.floor($('panes').clientWidth / PANE_MIN) - 1 - call));
+}
+
+const canBeside = () => (PANE ? Boolean(host()) : !narrow());
+const focusedFrame = () => (sidePanes.focus?.isConnected ? sidePanes.focus.firstChild : null);
+
+function setFocusPane(pane) {
+  sidePanes.focus = pane;
+  $('mainPane').classList.toggle('focused', pane === null);
+  for (const item of sidePanes.frames) item.classList.toggle('focused', item === pane);
+}
+
+/** Makes the frames on the page match the saved list, as far as the window has room. */
+function syncPanes() {
+  if (PANE) return;
+  const want = Math.min(sideRoom(), sidePanes.saved.length);
+  while (sidePanes.frames.length > want) {
+    const pane = sidePanes.frames.pop();
+    if (sidePanes.focus === pane) setFocusPane(null);
+    pane.remove();
+  }
+  while (sidePanes.frames.length < want) {
+    const hash = sidePanes.saved[sidePanes.frames.length];
+    const pane = h('div', { class: 'pane side' }, h('iframe', { src: `/?pane=1${hash}`, title: 'A place opened beside' }));
+    $('panes').append(pane);
+    sidePanes.frames.push(pane);
+  }
+  $('shell').classList.toggle('split', sidePanes.frames.length > 0);
+}
+
+const savePanes = () => store('harmonize.panes', sidePanes.saved.length ? JSON.stringify(sidePanes.saved) : null);
+const paneOf = (frame) => sidePanes.frames.findIndex((pane) => pane.firstChild === frame);
+
+/** Opens a place in a pane beside the main one. With no room for another, the last pane goes there. */
+function openBeside(hash) {
+  if (PANE) {
+    host()?.openBeside(hash);
+    return;
+  }
+  if (!hash || !hash.startsWith('#/')) return;
+  const room = sideRoom();
+  if (room === 0) {
+    toast('There is no room to open another pane. Widen the window, or put the call away.');
+    return;
+  }
+  sidePanes.saved.length = Math.min(sidePanes.saved.length, sidePanes.frames.length); // panes that did not fit are let go
+  if (sidePanes.saved.length < room) {
+    sidePanes.saved.push(hash);
+    syncPanes();
+  } else {
+    sidePanes.saved[sidePanes.saved.length - 1] = hash;
+    sidePanes.frames.at(-1).firstChild.contentWindow.location.hash = hash;
+  }
+  savePanes();
+  setFocusPane(sidePanes.frames.at(-1));
+}
+
+function closePane(frame) {
+  const at = paneOf(frame);
+  if (at < 0) return;
+  const [pane] = sidePanes.frames.splice(at, 1);
+  sidePanes.saved.splice(at, 1);
+  if (sidePanes.focus === pane) setFocusPane(null);
+  pane.remove();
+  savePanes();
+  syncPanes();
+}
+
+/** Takes every side pane off the page without forgetting them: when signed out. */
+/** Signed out: the panes go, and so does the memory of them, which belongs to whoever was signed in. */
+function clearPanes() {
+  if (PANE) return; // a side pane has none of its own, and must not touch the window's
+  for (const pane of sidePanes.frames.splice(0)) pane.remove();
+  sidePanes.saved = [];
+  savePanes();
+  setFocusPane(null);
+  $('shell').classList.remove('split');
+}
+
+/** Goes somewhere in the pane that has the focus. */
+function goTo(hash) {
+  const frame = focusedFrame();
+  if (frame?.contentWindow) frame.contentWindow.location.hash = hash;
+  else navigate(hash);
+}
+
+// What a side pane may ask of the window that holds it.
+if (!PANE) {
+  window.__harmonize = {
+    openBeside,
+    closePane,
+    paneMoved(frame, hash) {
+      const at = paneOf(frame);
+      if (at < 0 || typeof hash !== 'string' || sidePanes.saved[at] === hash) return;
+      sidePanes.saved[at] = hash;
+      savePanes();
+    },
+    focusPane(frame) {
+      const at = paneOf(frame);
+      if (at >= 0) setFocusPane(sidePanes.frames[at]);
+    },
+    joinCall: (roomId) => voice.join(roomId),
+    callRoomId: () => voice.roomId,
+  };
+} else {
+  window.__harmonizePane = { redraw: () => { if (state.me) voice.renderStage(); } };
+}
 
 function wire() {
   try {
@@ -2948,34 +3389,86 @@ function wire() {
     state.collapsed = new Set();
   }
   state.onlyNew = store('harmonize.onlyNew') === '1';
-  if (store('harmonize.membersHidden') === '1') $('shell').classList.add('members-hidden');
+  const shell = $('shell');
+  if (PANE) document.documentElement.classList.add('pane-mode');
+  new ResizeObserver(settleMembers).observe($('mainPane'));
 
-  const closePanels = () => $('shell').classList.remove('nav-open', 'members-open');
-  $('switchBtn').addEventListener('click', () => openSwitcher(moduleCtx));
-  $('dockInbox').addEventListener('click', () => { closePanels(); navigate('#/inbox'); });
-  $('dockRooms').addEventListener('click', () => { $('shell').classList.remove('members-open'); $('shell').classList.toggle('nav-open'); });
-  $('dockGo').addEventListener('click', () => { closePanels(); openSwitcher(moduleCtx); });
-  $('dockPeople').addEventListener('click', () => { $('shell').classList.remove('nav-open'); $('shell').classList.toggle('members-open'); });
+  // The list of places: called up over the page, or pinned as a column where there is room.
+  const applyPin = () => {
+    const pinned = !PANE && !narrow() && store('harmonize.navPinned') === '1';
+    shell.classList.toggle('nav-pinned', pinned);
+    if (pinned) shell.classList.remove('nav-open');
+    $('navPin').setAttribute('aria-pressed', String(pinned));
+    $('placesBtn').setAttribute('aria-expanded', String(pinned || shell.classList.contains('nav-open')));
+  };
+  applyPin();
+  matchMedia('(max-width: 760px)').addEventListener('change', () => {
+    applyPin();
+    syncPanes();
+  });
+  $('placesBtn').addEventListener('click', () => togglePlaces());
+  $('navPin').addEventListener('click', () => pinPlaces(!shell.classList.contains('nav-pinned')));
+  $('navHide').addEventListener('click', () => togglePlaces(false));
+  // A place chosen from the list opens in the pane that has the focus.
+  $('sidebar').addEventListener('click', (event) => {
+    const link = event.target.closest('a[href^="#/"]');
+    if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    closePanels();
+    if (!focusedFrame()) return;
+    event.preventDefault();
+    goTo(link.getAttribute('href'));
+  });
+  $('homeLink').addEventListener('click', (event) => {
+    if (!focusedFrame() || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    goTo('#/');
+  });
+  const switcher = (beside = false) => openSwitcher({ ...moduleCtx, navigate: beside ? openBeside : goTo, beside });
+  $('switchBtn').addEventListener('click', () => switcher());
+  $('paneBtn').addEventListener('click', () => {
+    if (sideRoom() === 0) toast('There is no room to open another pane. Widen the window, or put the call away.');
+    else switcher(true);
+  });
+  $('dockInbox').addEventListener('click', () => { closePanels(); navigate('#/'); });
+  $('dockRooms').addEventListener('click', () => togglePlaces(!shell.classList.contains('nav-open')));
+  $('dockGo').addEventListener('click', () => { closePanels(); switcher(); });
+  $('dockPeople').addEventListener('click', toggleMembers);
   window.addEventListener('keydown', (event) => {
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k' && state.me) {
       event.preventDefault();
-      openSwitcher(moduleCtx);
+      switcher();
+    } else if (event.key === 'Escape' && shell.classList.contains('nav-open') && !$('dialog').open) {
+      closePanels();
+      $('placesBtn').focus();
+    } else if (event.key === 'Escape' && shell.classList.contains('members-open') && !$('dialog').open
+      && getComputedStyle($('members')).position === 'absolute') {
+      toggleMembers(); // lying over the conversation: Escape puts it away
     }
   });
   window.addEventListener('hashchange', closePanels);
+
+  // Panes: the main one takes the focus back when it is used; a side pane says so itself.
+  if (PANE) {
+    const tell = () => host()?.focusPane(window.frameElement);
+    window.addEventListener('focus', tell);
+    document.addEventListener('pointerdown', tell, true);
+  } else {
+    $('mainPane').addEventListener('pointerdown', () => setFocusPane(null), true);
+    $('mainPane').addEventListener('focusin', () => setFocusPane(null));
+    new ResizeObserver(syncPanes).observe($('panes'));
+  }
+  // A look changed in one pane shows in the others.
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'harmonize.look' && window.HarmonizeLook) window.HarmonizeLook.apply(window.HarmonizeLook.load());
+  });
 
   $('authForm').addEventListener('submit', submitAuth);
   $('authSwitch').addEventListener('click', () => {
     registering = !registering;
     renderAuthMode();
   });
-  $('themeBtn').addEventListener('click', openLook);
-  $('userBtn').addEventListener('click', openProfile);
-  if (store('harmonize.navHidden') === '1') $('shell').classList.add('nav-collapsed');
-  $('navHide').addEventListener('click', () => {
-    $('shell').classList.add('nav-collapsed');
-    store('harmonize.navHidden', '1');
-  });
+  for (const id of ['themeBtn', 'themeBtn2']) $(id).addEventListener('click', openLook);
+  for (const id of ['userBtn', 'userChip']) $(id).addEventListener('click', openProfile);
   if (/Mac|iPhone|iPad/.test(navigator.platform)) $('switchKey').textContent = '⌘K';
   // The edge of the list drags, and answers to the arrow keys.
   const grip = $('navGrip');
@@ -3004,7 +3497,7 @@ function wire() {
     event.preventDefault();
     setWidth($('nav').getBoundingClientRect().width + (event.key === 'ArrowRight' ? 16 : -16));
   });
-  $('scrim').addEventListener('click', () => $('shell').classList.remove('nav-open', 'members-open'));
+  $('scrim').addEventListener('click', closePanels);
 
   const dialog = $('dialog');
   dialog.addEventListener('click', (event) => {

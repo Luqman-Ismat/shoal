@@ -34,22 +34,43 @@
   </section>
 
   <div id="shell" class="shell" hidden>
-    <nav id="nav" class="nav" aria-label="Spaces, rooms and conversations">
-      <div class="nav-top">
-        <a class="brand" href="#/"><img src="/favicon.svg" alt="" width="22" height="22"><span>Harmonize</span></a>
-        <button id="navHide" class="icon-btn wide-only" type="button" aria-label="Hide this list" title="Hide this list">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM9 5v14M15 10l-2 2 2 2"/></svg>
-        </button>
-      </div>
-      <button id="switchBtn" class="go-field" type="button" aria-haspopup="dialog" title="Go to a room, a thread or a person">
+    <header id="topbar" class="topbar">
+      <button id="placesBtn" class="top-btn" type="button" aria-expanded="false" aria-controls="nav" title="Spaces, rooms and people">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        <span>Places</span>
+      </button>
+      <a id="homeLink" class="top-btn home" href="#/" title="What is new since you were last here">
+        <img src="/favicon.svg" alt="" width="20" height="20">
+        <span>Catch up</span><span id="homeCount" class="badge" hidden></span>
+      </a>
+      <button id="switchBtn" class="go-field" type="button" aria-haspopup="dialog" title="Go to a room, a topic or a person">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM16.5 16.5L20 20"/></svg>
         <span>Go to</span><kbd id="switchKey">Ctrl K</kbd>
       </button>
-      <div id="sidebar" class="nav-list"></div>
       <div id="voiceDock" class="voice-dock" hidden></div>
+      <button id="paneBtn" class="icon-btn" type="button" aria-haspopup="dialog" aria-label="Open another place beside this one" title="Open another place beside this one">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM12 5v14M16 10v4M14 12h4"/></svg>
+      </button>
+      <button id="themeBtn" class="icon-btn" type="button" aria-haspopup="dialog" aria-label="Change the look" title="Look">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 0 0 0 18c1.4 0 2-1 2-2 0-1.6-1.4-1.8-1.4-3 0-1 .8-1.7 2-1.7h2.2A4.2 4.2 0 0 0 21 10c0-3.9-4-7-9-7zM7.5 11.5h.01M10 7.5h.01M15 7.5h.01"/></svg>
+      </button>
+      <button id="userBtn" class="top-user" type="button" aria-label="Your profile"></button>
+    </header>
+
+    <nav id="nav" class="nav" aria-label="Places: spaces, rooms and conversations">
+      <div class="nav-top">
+        <h2>Places</h2>
+        <button id="navPin" class="icon-btn wide-only" type="button" aria-pressed="false" aria-label="Keep this list open as a column" title="Keep this list open as a column">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM9 5v14"/></svg>
+        </button>
+        <button id="navHide" class="icon-btn" type="button" aria-label="Close the list" title="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div id="sidebar" class="nav-list"></div>
       <div class="nav-foot">
-        <button id="userBtn" class="user-chip" type="button" aria-label="Your profile"></button>
-        <button id="themeBtn" class="icon-btn" type="button" aria-haspopup="dialog" aria-label="Change the look" title="Look">
+        <button id="userChip" class="user-chip" type="button" aria-label="Your profile"></button>
+        <button id="themeBtn2" class="icon-btn" type="button" aria-haspopup="dialog" aria-label="Change the look" title="Look">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 0 0 0 18c1.4 0 2-1 2-2 0-1.6-1.4-1.8-1.4-3 0-1 .8-1.7 2-1.7h2.2A4.2 4.2 0 0 0 21 10c0-3.9-4-7-9-7zM7.5 11.5h.01M10 7.5h.01M15 7.5h.01"/></svg>
         </button>
       </div>
@@ -57,41 +78,48 @@
     </nav>
     <div id="scrim" class="scrim"></div>
 
-    <main class="conversation">
-      <div id="banner" class="banner" role="status" hidden>Connection lost. Reconnecting…</div>
-      <header id="roomHead" class="room-head"></header>
-      <div id="callbar" class="callbar" hidden></div>
-      <div id="stage" class="stage" hidden></div>
-      <div id="messages" class="messages" role="log" aria-live="polite" tabindex="0"></div>
-      <button id="jumpBtn" class="jump" type="button" hidden>New messages ↓</button>
-      <div id="typing" class="typing" aria-live="polite"></div>
-      <form id="composer" class="composer">
-        <div id="composerExtras" class="composer-extras" hidden></div>
-        <input id="fileInput" type="file" multiple hidden>
-        <button id="attachBtn" class="icon-btn" type="button" aria-label="Attach files" title="Attach files">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.6 17.3a1.7 1.7 0 0 1-2.4-2.4l7.4-7.4"/></svg>
-        </button>
-        <button id="pollBtn" class="icon-btn" type="button" aria-label="Ask a poll" title="Ask a poll" aria-haspopup="dialog">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>
-        </button>
-        <textarea id="composerInput" rows="1" maxlength="4000" aria-label="Message"></textarea>
-        <button id="emojiBtn" class="icon-btn" type="button" aria-label="Add an emoji" title="Add an emoji" aria-haspopup="dialog">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM8.5 14.5c.9 1.2 2.1 1.8 3.5 1.8s2.6-.6 3.5-1.8M9 10h.01M15 10h.01"/></svg>
-        </button>
-        <button id="sendBtn" class="btn primary" type="submit">Send</button>
-      </form>
-    </main>
+    <div id="panes" class="panes">
+      <section id="callPane" class="call-pane" aria-label="The call you are in" hidden>
+        <div id="callbar" class="callbar"></div>
+        <div id="callStage" class="stage live"></div>
+      </section>
+      <div id="mainPane" class="pane">
+        <main class="conversation">
+          <div id="banner" class="banner" role="status" hidden>Connection lost. Reconnecting…</div>
+          <header id="roomHead" class="room-head"></header>
+          <div id="stage" class="stage" hidden></div>
+          <div id="messages" class="messages" role="log" aria-live="polite" tabindex="0"></div>
+          <button id="jumpBtn" class="jump" type="button" hidden>New messages ↓</button>
+          <div id="typing" class="typing" aria-live="polite"></div>
+          <form id="composer" class="composer">
+            <div id="composerExtras" class="composer-extras" hidden></div>
+            <input id="fileInput" type="file" multiple hidden>
+            <button id="attachBtn" class="icon-btn" type="button" aria-label="Attach files" title="Attach files">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.6 17.3a1.7 1.7 0 0 1-2.4-2.4l7.4-7.4"/></svg>
+            </button>
+            <button id="pollBtn" class="icon-btn" type="button" aria-label="Ask a poll" title="Ask a poll" aria-haspopup="dialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>
+            </button>
+            <textarea id="composerInput" rows="1" maxlength="4000" aria-label="Message"></textarea>
+            <button id="emojiBtn" class="icon-btn" type="button" aria-label="Add an emoji" title="Add an emoji" aria-haspopup="dialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM8.5 14.5c.9 1.2 2.1 1.8 3.5 1.8s2.6-.6 3.5-1.8M9 10h.01M15 10h.01"/></svg>
+            </button>
+            <button id="sendBtn" class="btn primary" type="submit">Send</button>
+          </form>
+        </main>
 
-    <aside id="members" class="members" aria-label="Members"></aside>
+        <aside id="members" class="members" aria-label="Members"></aside>
+      </div>
+    </div>
 
     <nav id="dock" class="dock" aria-label="Quick access">
       <button id="dockInbox" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13l3-8h10l3 8v6H4v-6zM4 13h5a3 3 0 0 0 6 0h5"/></svg>
-        <span>Inbox</span><span id="dockCount" class="badge mention" hidden></span>
+        <span>Catch up</span><span id="dockCount" class="badge mention" hidden></span>
       </button>
       <button id="dockRooms" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
-        <span>Rooms</span>
+        <span>Places</span>
       </button>
       <button id="dockGo" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM16.5 16.5L20 20"/></svg>
