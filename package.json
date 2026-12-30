@@ -1,0 +1,19 @@
+{
+  "name": "shoal",
+  "version": "0.1.0",
+  "description": "Shoal — a small, self-hostable, open source community chat server: spaces, rooms, direct messages, realtime.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  }
+}

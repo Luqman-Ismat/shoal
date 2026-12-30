@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Shoal</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/theme.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <noscript><p class="noscript">Shoal needs JavaScript to run.</p></noscript>
+
+  <section id="auth" class="auth" hidden>
+    <form id="authForm" class="auth-card" novalidate>
+      <img src="/favicon.svg" alt="" width="52" height="52">
+      <h1>Shoal</h1>
+      <p id="authLead" class="muted">Sign in to this server.</p>
+      <label>Username
+        <input id="authUsername" autocomplete="username" maxlength="32" autocapitalize="none" spellcheck="false" required>
+      </label>
+      <label id="authDisplayRow" hidden>Display name <span class="muted">(optional)</span>
+        <input id="authDisplay" autocomplete="nickname" maxlength="32">
+      </label>
+      <label>Password
+        <input id="authPassword" type="password" autocomplete="current-password" maxlength="200" required>
+      </label>
+      <p id="authError" class="form-error" role="alert" hidden></p>
+      <button id="authSubmit" class="btn primary" type="submit">Sign in</button>
+      <button id="authSwitch" class="link" type="button">Create an account</button>
+    </form>
+  </section>
+
+  <div id="shell" class="shell" hidden>
+    <header class="topbar">
+      <button id="menuBtn" class="icon-btn narrow-only" type="button" aria-label="Show rooms">&#9776;</button>
+      <a class="brand" href="#/"><img src="/favicon.svg" alt="" width="26" height="26"><span>Shoal</span></a>
+      <nav id="spaceTabs" class="space-tabs" aria-label="Spaces"></nav>
+      <button id="themeBtn" class="icon-btn" type="button"></button>
+      <button id="userBtn" class="user-chip" type="button" aria-label="Your profile"></button>
+    </header>
+
+    <div id="banner" class="banner" role="status" hidden>Connection lost. Reconnecting…</div>
+
+    <div class="columns">
+      <aside id="sidebar" class="sidebar" aria-label="Rooms"></aside>
+      <div id="scrim" class="scrim"></div>
+
+      <main class="conversation">
+        <header id="roomHead" class="room-head"></header>
+        <div id="messages" class="messages" role="log" aria-live="polite" tabindex="0"></div>
+        <button id="jumpBtn" class="jump" type="button" hidden>New messages ↓</button>
+        <div id="typing" class="typing" aria-live="polite"></div>
+        <form id="composer" class="composer">
+          <textarea id="composerInput" rows="1" maxlength="4000" aria-label="Message"></textarea>
+          <button class="btn primary" type="submit">Send</button>
+        </form>
+      </main>
+
+      <aside id="members" class="members" aria-label="Members"></aside>
+    </div>
+  </div>
+
+  <dialog id="dialog" class="dialog"></dialog>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>
