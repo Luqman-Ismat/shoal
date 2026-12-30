@@ -1,4 +1,4 @@
-/** Fixed-window counters kept in memory. Good for one process, which is what Shoal is. */
+/** Fixed-window counters kept in memory. Good for one process, which is what Harmonize is. */
 export class RateLimiter {
   #windows = new Map();
   #timer;

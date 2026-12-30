@@ -1,7 +1,7 @@
 {
-  "name": "shoal",
+  "name": "harmonize",
   "version": "0.1.0",
-  "description": "Shoal — a small, self-hostable, open source community chat server: spaces, rooms, direct messages, realtime.",
+  "description": "Harmonize is a small, self-hostable, open source community chat server with spaces, rooms, direct messages and realtime delivery.",
   "license": "MIT",
   "type": "module",
   "private": true,

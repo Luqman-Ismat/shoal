@@ -4,7 +4,8 @@ import { createApp } from '../server/app.js';
 
 /** Starts a server on a free port with an in-memory database. */
 export async function startServer(options = {}) {
-  const app = createApp({ rateLimit: false, log: { error() {} }, ...options });
+  // Tests never reach out to the internet: link previews are on only where a test asks for them.
+  const app = createApp({ rateLimit: false, linkPreviews: false, log: { error() {} }, ...options });
   app.server.listen(0, '127.0.0.1');
   await once(app.server, 'listening');
   const { port } = app.server.address();
@@ -45,6 +46,22 @@ export class Client {
   patch = (path, body) => this.request('PATCH', path, body);
   put = (path, body) => this.request('PUT', path, body);
   del = (path) => this.request('DELETE', path);
+
+  /** Uploads raw bytes as a file. `query` carries the name and, for pictures, the size. */
+  async upload(bytes, { name = 'file.bin', type = 'application/octet-stream', query = '' } = {}) {
+    const res = await fetch(`${this.server.base}/api/files?name=${encodeURIComponent(name)}${query}`, {
+      method: 'POST',
+      headers: { 'Content-Type': type, ...(this.cookie ? { Cookie: this.cookie } : {}) },
+      body: bytes,
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  }
+
+  /** Fetches a file as bytes, with its response headers. */
+  async download(token, headers = {}) {
+    const res = await fetch(`${this.server.base}/api/files/${token}`, { headers: { ...(this.cookie ? { Cookie: this.cookie } : {}), ...headers } });
+    return { status: res.status, headers: res.headers, bytes: Buffer.from(await res.arrayBuffer()) };
+  }
 
   /** Opens a realtime connection and resolves once the server has said hello. */
   async connect(headers = {}) {

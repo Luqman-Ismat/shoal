@@ -11,7 +11,11 @@ describe('accounts', () => {
     const client = new Client(server);
     const created = await client.post('/register', { username: 'Marina', password: 'correct horse', displayName: 'Marina R' });
     assert.equal(created.status, 201);
-    assert.deepEqual(created.body.user, { id: created.body.user.id, username: 'marina', displayName: 'Marina R' });
+    assert.deepEqual(created.body.user, {
+      id: created.body.user.id, username: 'marina', displayName: 'Marina R',
+      avatar: null, accent: null, banner: null, bio: '', pronouns: '', look: null,
+      status: 'online', statusText: '', statusEmoji: '', online: false, createdAt: created.body.user.createdAt,
+    });
     assert.match(client.lastSetCookie, /HttpOnly/);
     assert.match(client.lastSetCookie, /SameSite=Lax/);
 
@@ -413,10 +417,15 @@ describe('http hardening', () => {
     assert.match(page.headers.get('content-type'), /text\/html/);
     assert.match(page.headers.get('content-security-policy'), /default-src 'self'/);
     assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
-    assert.match(await page.text(), /<title>Shoal<\/title>/);
+    assert.match(await page.text(), /<title>Harmonize<\/title>/);
 
     for (const path of ['/app.js', '/style.css', '/theme.js', '/favicon.svg']) {
       assert.equal((await fetch(server.base + path)).status, 200, path);
+    }
+    for (const path of ['/fonts/big-shoulders-latin.woff2', '/fonts/plex-sans-latin.woff2', '/fonts/plex-mono-latin-500.woff2']) {
+      const font = await fetch(server.base + path);
+      assert.equal(font.status, 200, path);
+      assert.equal(font.headers.get('content-type'), 'font/woff2', path);
     }
     for (const path of ['/..%2fpackage.json', '/%2e%2e/%2e%2e/package.json', '/..%2f..%2fserver/app.js', '/missing.txt', '/%00']) {
       const res = await fetch(server.base + path);

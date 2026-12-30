@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Harmonize">
+<title>Harmonize</title>
+<defs>
+<mask id="hmono-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><rect width="512" height="512" fill="#fff"/><path d="M96 96A48 48 0 0 1 192 96V168A40 40 0 0 0 232 208H280A136 136 0 0 1 416 344V416A48 48 0 0 1 320 416V344A40 40 0 0 0 280 304H232A136 136 0 0 1 96 168Z" fill="#000" stroke="#000" stroke-width="28"/></mask>
+</defs>
+<path d="M96 96A48 48 0 0 1 192 96V168A40 40 0 0 0 232 208H280A136 136 0 0 1 416 344V416A48 48 0 0 1 320 416V344A40 40 0 0 0 280 304H232A136 136 0 0 1 96 168Z" fill="currentColor"/>
+<path d="M416 96A48 48 0 0 0 320 96V168A40 40 0 0 1 280 208H232A136 136 0 0 0 96 344V416A48 48 0 0 0 192 416V344A40 40 0 0 1 232 304H280A136 136 0 0 0 416 168Z" fill="currentColor" mask="url(#hmono-cut)"/>
+</svg>

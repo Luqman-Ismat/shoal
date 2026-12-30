@@ -10,6 +10,18 @@ const port = Number(env.PORT ?? 4517);
 const host = env.HOST ?? '127.0.0.1';
 const dataDir = path.resolve(env.DATA_DIR ?? path.join(root, 'data'));
 
+const maxUploadMb = Number(env.MAX_UPLOAD_MB ?? 100);
+if (!Number.isFinite(maxUploadMb) || maxUploadMb <= 0) {
+  console.error(`MAX_UPLOAD_MB must be a number above 0, got "${env.MAX_UPLOAD_MB}".`);
+  process.exit(1);
+}
+
+const maxEmoji = Number(env.MAX_EMOJI ?? 500);
+if (!Number.isInteger(maxEmoji) || maxEmoji < 0) {
+  console.error(`MAX_EMOJI must be a whole number, 0 or more, got "${env.MAX_EMOJI}".`);
+  process.exit(1);
+}
+
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
   console.error(`PORT must be a number from 0 to 65535, got "${env.PORT}".`);
   process.exit(1);
@@ -18,10 +30,13 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
 fs.mkdirSync(dataDir, { recursive: true });
 
 const app = createApp({
-  dbPath: path.join(dataDir, 'shoal.db'),
+  dbPath: path.join(dataDir, 'harmonize.db'),
   secureCookies: env.SECURE_COOKIES === '1',
   trustProxy: env.TRUST_PROXY === '1',
   registration: env.REGISTRATION === 'closed' ? 'closed' : 'open',
+  maxUploadBytes: Math.floor(maxUploadMb * 1024 * 1024),
+  maxEmoji,
+  linkPreviews: env.LINK_PREVIEWS !== 'off',
 });
 
 app.server.on('error', (err) => {
@@ -31,7 +46,7 @@ app.server.on('error', (err) => {
 
 app.server.listen(port, host, () => {
   const shown = host.includes(':') ? `[${host}]` : host;
-  console.log(`Shoal is running at http://${shown}:${app.server.address().port}`);
+  console.log(`Harmonize is running at http://${shown}:${app.server.address().port}`);
   console.log(`Data is stored in ${dataDir}`);
 });
 

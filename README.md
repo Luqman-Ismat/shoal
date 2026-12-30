@@ -1,15 +1,31 @@
-# Shoal
+# Harmonize
 
 A small, self-hostable, open source community chat server. One Node process, one SQLite file, no build step.
 
-- **Spaces** for communities, each with its own **rooms**, members and roles (owner, admin, member)
+- **Spaces** for communities, each with its own **rooms** in **categories** you arrange
+- **Custom roles** with 17 permissions, a colour and an order, and **room permissions**: private rooms, read-only rooms, or any permission set role by role
+- **Threads** on any message, listed per room and never hidden for being old
+- An **inbox**: everything that calls on you, everything unread and your favourite rooms, across every space, with mark-read for a room, a space or everything
+- **Notification levels** per space and per room, where "nothing" means no badge and no count at all
+- **Go to** (Ctrl or Cmd and K): type a few letters to reach any room, thread or person
 - **Direct messages** between people who share a space
 - **Realtime** everything over WebSocket: messages, edits, deletions, reactions, typing notices, presence
-- Unread counts, message history paging, lightweight formatting (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, fenced code blocks, links)
-- Invite links that expire after 7 days
-- Light and dark themes, works on phones
+- **Replies**, **pinned messages**, **@mentions** with their own unread count
+- **Search** in a room, a space or everywhere you can read, filtered by author, date, kind of attachment, pins and mentions
+- **Your words are yours**: any room can be saved as one text file by anyone who can read it
+- **Files**: pictures, video, audio and anything else, sent as they are, with previews
+- **Custom emoji**: each space adds its own, still or animated, written as `:name:` in messages and usable as reactions, in that space and in every other space its members are in
+- **Polls**: one answer or several, an end time or none, results and voters in the open
+- **Link previews**: the title, description and picture of a linked page, fetched once by the server so that reading a room never contacts the linked site
+- **Profiles**: picture, banner, colour, pronouns, a few words about you, status (online, away, do not disturb, invisible) and a custom status
+- **Moderation**: timeouts, bans, slow mode, an audit log, invite links with a use limit and an expiry you choose
+- Any emoji as a reaction, and formatting: `**bold**`, `*italic*`, `__underline__`, `~~strike~~`, `||spoiler||`, `` `code` ``, fenced code blocks, `> quotes`, `# headings`, lists and links
+- A **look editor**: colours, glass, corners, type, density and your own CSS, saved with your account
+- Works on phones, with a bottom bar that puts the inbox, rooms, Go to and people under one thumb
 
-Not included yet: voice and video, file uploads, threads, search, email verification, password reset. See [Roadmap](#roadmap).
+**Nothing is behind a payment.** There are no paid tiers, boosts or perks. The limits that exist (upload size, message length) are set by whoever runs the server, for everyone alike.
+
+Not built yet: voice and video, forum rooms, stickers, bots and webhooks, and more. The [feature map](#feature-map) lists what exists and what does not.
 
 ## Quick start
 
@@ -33,14 +49,17 @@ Set these environment variables before `npm start`.
 | ---------------- | ----------- | ------------ |
 | `PORT`           | `4517`      | Port to listen on. |
 | `HOST`           | `127.0.0.1` | Address to listen on. Use `0.0.0.0` to accept connections from other machines. |
-| `DATA_DIR`       | `./data`    | Folder for the database file `shoal.db`. Back this folder up. |
+| `DATA_DIR`       | `./data`    | Folder for the database file `harmonize.db` and the uploaded files in `files/`. Back this folder up. |
+| `MAX_UPLOAD_MB`  | `100`       | The largest file anyone may upload, in megabytes. It is the same for every account. |
 | `REGISTRATION`   | `open`      | Set to `closed` to stop new sign-ups once your people have accounts. |
+| `MAX_EMOJI`      | `500`       | How many custom emoji one space may have. It is the same for every space. |
+| `LINK_PREVIEWS`  | on          | Set to `off` to stop the server fetching linked pages. Links still work; they just get no preview. |
 | `SECURE_COOKIES` | off         | Set to `1` when served over HTTPS so the session cookie is HTTPS-only. |
-| `TRUST_PROXY`    | off         | Set to `1` behind a reverse proxy so Shoal reads `X-Forwarded-For` and `X-Forwarded-Host`. |
+| `TRUST_PROXY`    | off         | Set to `1` behind a reverse proxy so Harmonize reads `X-Forwarded-For` and `X-Forwarded-Host`. |
 
 ### Running on the internet
 
-Put Shoal behind a reverse proxy that terminates HTTPS (Caddy, nginx, a tunnel), and set `SECURE_COOKIES=1` and `TRUST_PROXY=1`. The proxy must pass WebSocket upgrades on `/ws` and either keep the original `Host` header or send `X-Forwarded-Host`; Shoal rejects requests whose `Origin` does not match, which is its cross-site request protection.
+Put Harmonize behind a reverse proxy that terminates HTTPS (Caddy, nginx, a tunnel), and set `SECURE_COOKIES=1` and `TRUST_PROXY=1`. The proxy must pass WebSocket upgrades on `/ws` and either keep the original `Host` header or send `X-Forwarded-Host`; Harmonize rejects requests whose `Origin` does not match, which is its cross-site request protection.
 
 Only set `TRUST_PROXY=1` when a proxy you control is in front. Without one, clients could forge those headers.
 
@@ -50,7 +69,7 @@ Only set `TRUST_PROXY=1` when a proxy you control is in front. Without one, clie
 npm test
 ```
 
-The suite starts real servers on free ports with in-memory databases and covers accounts, permissions, messages, reactions, unread counts, direct messages, realtime delivery and the HTTP hardening.
+The suite starts real servers on free ports with in-memory databases and covers accounts, messages, reactions, unread counts, direct messages, realtime delivery, the HTTP hardening, replies, pins, mentions, search and its filters, slow mode, profiles, uploads, moderation, roles and permissions, room permissions, categories, threads, the inbox, notification levels, favourites, room export, custom emoji, polls, link previews and the guard on what the server may fetch, and upgrading an older database. The tests never reach the internet: link previews are tried against a small site the test starts itself.
 
 ## How it is built
 
@@ -58,13 +77,34 @@ The suite starts real servers on free ports with in-memory databases and covers 
 server/
   index.js      reads the environment and starts listening
   app.js        every API route and the WebSocket endpoint
-  db.js         schema and a thin wrapper around node:sqlite
+  access.js     who may do what: reads roles and room permissions from the database
+  roles.js      roles, room permissions, categories and the order of rooms
+  threads.js    threads: side conversations that hang off a message
+  inbox.js      the inbox, marking read in bulk, notification levels, favourites, room export
+  moderation.js bans, timeouts, the audit log, invite management
+  emoji.js      custom emoji: a space's own, linked to the messages that use them
+  polls.js      polls: asking, voting, closing
+  previews.js   link previews: read in the background, kept with the message
+  fetch.js      the only code that fetches from the internet, and its guard
+  files.js      uploads: stored on disk, typed by their bytes, served safely
+  db.js         schema, migrations and a thin wrapper around node:sqlite
   hub.js        live connections per user, event fan-out
   http.js       router, JSON body reading, static files
   auth.js       password hashing (scrypt), session and invite tokens
   validate.js   input rules
   ratelimit.js  in-memory rate limits
-public/         the web client: plain HTML, CSS and one JavaScript module
+public/         the web client: plain HTML, CSS and a few JavaScript modules
+  app.js          state, rendering and realtime
+  perms.js        the permission bits and how they combine; the server uses the same file
+  roles.js        role and room permission dialogs
+  arrange.js      categories and room order
+  attention.js    the inbox and the Go to switcher
+  markdown.js     message text to DOM nodes
+  theme.js        the look: applied before first paint
+  look-editor.js  the look editor
+  emoji.js        the emoji picker and the custom emoji manager
+  polls.js        asking a poll, and a poll inside a message
+  files.js, admin.js, dom.js
 test/           node:test suites
 ```
 
@@ -73,12 +113,17 @@ The only dependency is [`ws`](https://github.com/websockets/ws). SQLite comes fr
 ### Security notes
 
 - Passwords are hashed with scrypt and a per-user salt. Session tokens are random, stored only as SHA-256 hashes, and sent in an `HttpOnly`, `SameSite=Lax` cookie.
-- State-changing requests must be JSON and same-origin. WebSocket connections are checked the same way.
-- A room or space you are not in answers `404`, the same as one that does not exist.
+- State-changing requests must be same-origin, and JSON except for file uploads. WebSocket connections are checked the same way.
+- An uploaded file is typed by its first bytes, never by what the sender claims. Only pictures, video and audio are shown in the page; everything else, HTML and SVG included, is only ever offered as a download. Files are served to signed-in people only, under random names, with `nosniff` and a sandboxing policy of their own.
+- A room or space you are not in answers `404`, the same as one that does not exist. So does a room your roles do not let you see, and every thread under it.
+- Nobody can grant a permission they do not hold, change a role at or above their own, or act on a person at or above their own rank.
 - The client never inserts user text as HTML, and the server sends a strict Content-Security-Policy.
-- Sign-in, sign-up, messages, reactions and invites are rate limited per address or account.
+- Sign-in, sign-up, messages, reactions, uploads, searches and invites are rate limited per address or account.
+- Link previews are the one place the server fetches an address someone else chose. It only fetches `http` and `https` on their usual ports, refuses any name that resolves to a private, loopback, link-local or otherwise non-public address, connects to the very address it checked, checks every redirect the same way (three at most), gives up after 8 seconds, reads at most 512 KB of a page and 3 MB of a picture, sends no cookies, and types the picture by its bytes. Each person may cause 20 fetches a minute. The picture is stored and served by this server, so a reader's browser never contacts the linked site. `LINK_PREVIEWS=off` turns all of it off.
+- Custom emoji are pictures only (PNG, GIF, WebP, JPEG or AVIF, at most 512 KB), typed by their bytes like any upload.
+- Custom CSS in a look only ever applies to the browser of the person who wrote or pasted it. The Content-Security-Policy stops it loading anything from another site.
 
-Shoal runs as a single process and keeps presence and rate limits in memory, so run one instance per database.
+Harmonize runs as a single process and keeps presence and rate limits in memory, so run one instance per database.
 
 ## API
 
@@ -87,25 +132,148 @@ All routes are under `/api`, take and return JSON, and need the session cookie u
 | Route | Purpose |
 | ----- | ------- |
 | `POST /register`, `POST /login` (no session needed), `POST /logout` | Accounts |
-| `GET /me`, `PATCH /me` | Your profile, spaces, rooms, unread counts and direct messages |
+| `GET /me`, `PATCH /me` | Your account, spaces, rooms, unread and mention counts, direct messages and the server's limits. `PATCH` takes any of `displayName`, `bio`, `pronouns`, `accent`, `status`, `statusText`, `statusEmoji`, `avatar`, `banner`, `look` |
+| `GET /users/:id` | Someone's profile, if you share a space or a conversation |
 | `POST /spaces`, `GET|PATCH|DELETE /spaces/:id`, `POST /spaces/:id/leave` | Spaces |
-| `POST /spaces/:id/invites`, `GET /invites/:code`, `POST /invites/:code/join` | Invites |
-| `PATCH|DELETE /spaces/:id/members/:userId` | Change a role, transfer ownership, remove a member |
-| `POST /spaces/:id/rooms`, `PATCH|DELETE /rooms/:id` | Rooms |
-| `GET|POST /rooms/:id/messages`, `PATCH|DELETE /messages/:id` | Messages (`?before=<id>&limit=<1-100>` pages back) |
-| `PUT|DELETE /messages/:id/reactions/:emoji` | Reactions |
+| `GET|POST /spaces/:id/invites`, `GET|DELETE /invites/:code`, `POST /invites/:code/join` | Invites. `POST` takes `{ "maxUses": 0-100, "expiresIn": seconds }`; `0` means no limit |
+| `PATCH|DELETE /spaces/:id/members/:userId` | Make someone an admin or a member, transfer ownership, remove a member |
+| `POST /spaces/:id/roles`, `PATCH|DELETE /roles/:id`, `PUT /spaces/:id/roles/order` | Custom roles: `{ "name", "color", "hoist", "permissions" }`. The order is `{ "roles": [ids, highest first] }` |
+| `PUT /spaces/:id/members/:userId/roles` | The roles one member holds: `{ "roles": [ids] }` |
+| `PUT /spaces/:id/everyone` | What a member may do with no role: `{ "permissions" }` |
+| `PUT /rooms/:id/overrides` | What one room grants or takes away: `{ "overrides": [{ "roleId", "allow", "deny" }] }`, where role `0` is everyone |
+| `POST /spaces/:id/categories`, `PATCH|DELETE /categories/:id`, `PUT /spaces/:id/layout` | Categories, and the whole arrangement at once: `{ "categories": [ids], "rooms": [{ "id", "categoryId" }] }` |
+| `PUT /spaces/:id/members/:userId/timeout` | `{ "seconds": n }` stops a member posting and reacting; `0` ends it |
+| `GET /spaces/:id/bans`, `PUT|DELETE /spaces/:id/bans/:userId` | Bans, with an optional `{ "reason" }` |
+| `GET /spaces/:id/audit` | What admins did, newest first (`?before=<id>` pages back) |
+| `POST /spaces/:id/rooms`, `PATCH|DELETE /rooms/:id` | Rooms: `{ "name", "topic", "categoryId" }`. `PATCH` also takes `slowSeconds` |
+| `GET|POST /rooms/:id/messages`, `PATCH|DELETE /messages/:id` | Messages (`?before=<id>&limit=<1-100>` pages back). `POST` takes `{ "body", "replyTo", "files": [tokens], "poll" }`. A message carries `emoji` (the custom emoji its text uses), `poll` and `previews` |
+| `GET|POST /spaces/:id/emoji`, `PATCH|DELETE /emoji/:id` | Custom emoji. `POST` takes `{ "name", "file": token }` with a name of 2 to 32 lowercase letters, numbers or underscores; `PATCH` takes `{ "name" }` |
+| `PUT /messages/:id/poll/votes`, `POST /messages/:id/poll/close` | Polls. Ask one with `"poll": { "question", "options": [2 to 10 answers], "multiple", "closesIn": seconds }` on a new message. `PUT` takes `{ "options": [ids] }` and sets your whole vote; an empty list withdraws it |
+| `DELETE /messages/:id/previews` | Remove a message's link previews for good (its author, or anyone who may manage messages) |
+| `PUT|DELETE /messages/:id/reactions/:emoji` | Reactions. `:emoji` is an emoji character, or `:<id>` for a custom emoji |
+| `PUT|DELETE /messages/:id/pin`, `GET /rooms/:id/pins` | Pinned messages |
+| `POST /messages/:id/thread`, `GET /rooms/:id/threads`, `GET|PATCH|DELETE /threads/:id`, `PUT|DELETE /threads/:id/follow` | Threads. A thread is read and written like a room, with its own id. `PATCH` takes `{ "name", "closed" }` |
+| `GET /search` | Search with any of `q`, `from=<user id>`, `has=link|file|image|video|audio`, `pinned=1`, `mentions=me`, `since` and `until` (milliseconds), in `room=<id>` (with its threads), `space=<id>`, or everywhere you can read. `before=<id>` pages back |
+| `GET /inbox` | Unread messages that call on you, newest first, honouring your notification levels |
+| `POST /spaces/:id/read`, `POST /read` | Mark a whole space, or everything, as read |
+| `PUT /spaces/:id/notify`, `PUT /rooms/:id/notify` | `{ "level": "all" | "mentions" | "none" }`; a room takes `null` to follow its space again |
+| `PUT|DELETE /rooms/:id/favourite` | Favourite rooms |
+| `GET /rooms/:id/export` | The whole room as a Markdown file |
+| `POST /files?name=&w=&h=`, `GET /files/:token` | Upload a file as the raw request body, then attach its token to a message or use it as `avatar` or `banner`. Unused uploads are removed after an hour |
 | `POST /rooms/:id/read` | Move your read marker |
 | `POST /dms` | Open a direct message with `{ "userId": n }` |
 
-Connect a WebSocket to `/ws` with the session cookie to receive events: `message.new`, `message.edit`, `message.delete`, `reaction.update`, `room.new`, `room.update`, `room.delete`, `space.update`, `space.delete`, `member.join`, `member.leave`, `member.update`, `presence`, `typing`, `dm.new`, `user.update`. Send `{ "type": "typing", "roomId": n }` to announce typing.
+Connect a WebSocket to `/ws` with the session cookie to receive events: `message.new`, `message.edit`, `message.delete`, `reaction.update`, `poll.update`, `emoji.new`, `emoji.update`, `emoji.delete`, `room.new`, `room.update`, `room.delete`, `space.update`, `space.delete`, `member.join`, `member.leave`, `member.update`, `space.refresh` (roles, permissions or the arrangement changed: fetch the space again), `thread.new`, `thread.update`, `thread.delete`, `thread.follow`, `thread.unfollow`, `presence`, `typing`, `dm.new`, `user.update`. Send `{ "type": "typing", "roomId": n }` to announce typing.
+
+### Permissions
+
+Owner and admin are built in and hold everything. Everyone else starts from what the space gives to all members, and each custom role adds to it.
+
+| Bit | Permission | | Bit | Permission |
+| --- | ---------- | - | --- | ---------- |
+| 1 | See rooms | | 256 | Manage messages |
+| 2 | Send messages | | 512 | Time people out |
+| 4 | Add reactions | | 1024 | Remove people |
+| 8 | Attach files | | 2048 | Ban people |
+| 16 | Start threads | | 4096 | Manage rooms |
+| 32 | Invite people | | 8192 | Manage roles |
+| 64 | Call on everyone | | 16384 | Manage the space |
+| 128 | Pin messages | | 32768 | Administrator |
+| | | | 65536 | Manage emoji |
+
+A room can allow or deny the first five, plus calling on everyone, pinning and managing messages, for everyone or for one role. Everyone's setting is applied first, then the member's roles, where an allow from any role wins. Administrator cannot be taken away by a room. Roles are ordered: people act only on roles and people below their own highest role.
+
+## Layout
+
+The layout was designed against the complaints people most often make about the large hosted chat platforms, gathered from public discussions. Each line is a complaint and what Harmonize does about it.
+
+| Complaint | Here |
+| --------- | ---- |
+| The interface is redesigned and there is no way back | The look and density are yours and stay yours. Layout choices (members panel, folded categories, "only new") are settings you make, remembered on your device |
+| Muting is not quiet: badges and counts keep arriving | Three levels per space and per room. "Nothing" shows no badge, no count and no inbox entry, even when you are named. "Only when called on by name" ignores `@everyone` |
+| Too many places to check | One inbox for every space: what names you, what is unread, your favourites. Mark a room, a space or everything read in one action. The tab title counts only what calls on you |
+| Getting around takes many clicks | Go to (Ctrl or Cmd and K) reaches any room, thread or person by typing, and searches messages from the same box |
+| Search cannot find what you know is there | Search a room, a space or everything, by author, date range, kind of attachment, pins and mentions. Threads are searched with their room. Each result says where it is and takes you to it |
+| Threads are easy to miss and vanish | A thread shows under the message it started from with its reply count and last activity, sits under its room in the sidebar while you follow it, and every room lists all its threads. Nothing is hidden for being old |
+| Newcomers meet a wall of rooms | Categories fold, and a folded category still shows the room you are in and any with something new. "Only new" hides everything else |
+| Phones need many taps | A bottom bar with the inbox, rooms, Go to and people |
+| Promotions inside the interface | There is nothing to sell, so there are none |
+| Paid looks | The look editor is for everyone |
+| What you wrote is locked in | Any room exports as a Markdown file. The database is one SQLite file and the code is yours to run |
+| Controls only appear on hover | Room options are reachable by keyboard and always shown on touch screens; states are marked with a shape or a word as well as a colour |
+
+Not answered yet: public read-only pages that search engines can index, jumping to a date inside a room, blocking people, and a native client. Voice and video do not exist yet either.
+
+## Look
+
+The interface is liquid glass over a quiet drawing sheet. The rules are set in `public/style.css`:
+
+- Glass is the layer that floats: the bar, the side panels, the room title, the composer, menus and dialogs. Messages are never glass; they scroll underneath.
+- The glass is thin and frosted, lit once from the top left, with no rainbow edges. One piece of glass never sits on another.
+- One green does the interactive work. Gold marks what is waiting for you. Red is only for danger.
+- Colour is never the only sign of a state: the current space has a diamond, people who are away have a ring.
+- Two tones, light and dark, that follow your system unless you pick one.
+- Presence is told by shape as well as colour: a dot is here, a half is away, a bar is busy, a ring is gone.
+- Motion is quick with a small overshoot, and is off when your system asks for reduced motion. The glass turns solid when your system asks for less transparency.
+
+Type is Big Shoulders for names and figures, IBM Plex Sans for text and IBM Plex Mono for labels. The font files are in `public/fonts`, cut down to Latin letters. Other scripts fall back to your system font.
+
+The logo files and how to use them are in [`public/brand`](public/brand/README.md).
+
+### Making it yours
+
+**Look**, in the top bar, opens the editor. Everything changes as you move it:
+
+- Six starting points: Glass, Sheet, Mono, Plum, Harbour and Terminal
+- Tone, the three working colours, and the page and text colour of each tone
+- How tinted, how frosted and how brightly rimmed the glass is, down to no glass at all
+- Corners from square to round, the avatar shape, the backdrop light and grid
+- Text size, spacing, both typefaces, and motion
+- Your own CSS, for anything the controls do not reach
+
+A look is a small piece of JSON. **Copy look** puts it on the clipboard so you can hand it to someone, and they paste it in to wear it. It is kept in your browser and with your account, so it follows you when you sign in elsewhere. Colours that would be hard to read on your page are nudged until they can be.
+
+## Feature map
+
+Harmonize is measured against the features of the large hosted chat platforms, with one rule: nothing is sold. Where those platforms charge for quality or size, Harmonize has no tier at all.
+
+| Area | Works today | Not built yet |
+| ---- | ----------- | ------------- |
+| Communities | Spaces, rooms with topics, categories and room order, read-only rooms for announcements, private rooms, invite links with use limits and expiry, ownership transfer | Voice and stage rooms, cross-posting announcements, discovery, templates, welcome screen, vanity links |
+| Roles | Owner, admin, custom roles with colours, an order and 17 permissions, roles shown as groups in the member list, per-room permissions for everyone or one role | Role icons, permissions for one person in one room, per-category permissions |
+| Messaging | Text up to 4,000 characters, edits, deletes, replies, pins, mentions, `@everyone` and `@here` for admins, any emoji as a reaction, custom emoji (animated too, and usable in your other spaces), polls, link previews, files of any type, formatting, spoilers, search, search with filters, typing notices, unread and mention counts, room export | Stickers, anonymous polls, embedded players for linked video, forwarding, voice messages, scheduled events in chat |
+| Threads | Threads on any message, following, closing and reopening, a list of every thread per room | Forum rooms, tags |
+| Voice and video | | Voice rooms, video, screen sharing, stage rooms, soundboard |
+| People | Profiles with picture, banner, colour, pronouns and bio, status and custom status, invisible mode, direct messages | Friends and friend requests, blocking, group direct messages, per-space profiles, notes |
+| Safety | Timeouts, kicks, bans with reasons, slow mode, audit log, rate limits | Automatic moderation rules, verification levels, reports, raid protection, age-restricted rooms |
+| Community tools | | Scheduled events, onboarding, rules screening, server insights |
+| For developers | The HTTP API and WebSocket events above | Bots, webhooks, slash commands, OAuth apps, interactive message parts |
+| Settings | The look editor, saved to your account. Notification levels per space and room, favourites, the inbox, Go to with Ctrl or Cmd and K | Desktop notifications, more keyboard shortcuts, languages |
+
+What other platforms sell, and what Harmonize does instead:
+
+| Elsewhere, paid | Here |
+| --------------- | ---- |
+| Larger uploads | One limit for everyone, set by the server operator with `MAX_UPLOAD_MB` |
+| Longer messages | 4,000 characters for everyone |
+| Animated pictures and profile banners | GIF and animated WebP pictures and banners for everyone |
+| Animated emoji, and a space's emoji used in other spaces | Both, for everyone |
+| More emoji slots for a space | One limit for every space, set by the server operator with `MAX_EMOJI` |
+| Custom themes | The look editor, for everyone |
+| Files recompressed to save space | Files are stored and served exactly as sent |
+| Better voice and video quality | Not built yet. When it is, quality will be limited only by the server and the network |
 
 ## Roadmap
 
-- File and image uploads
-- Voice rooms (WebRTC)
-- Message search and threads
+In rough order:
+
+- Forum rooms, stickers
+- Jump to a date in a room, public read-only pages
+- Friends, blocking and group direct messages
+- Webhooks and bots
+- Voice rooms, video and screen sharing (WebRTC)
+- Desktop notifications
 - Password reset and account deletion
-- Per-room permissions
 
 ## Contributing
 
@@ -113,4 +281,4 @@ Issues and pull requests are welcome. Please run `npm test` before sending a cha
 
 ## License
 
-[MIT](LICENSE)
+The code is [MIT](LICENSE). The fonts in `public/fonts` are under the [SIL Open Font License 1.1](public/fonts/OFL.txt).

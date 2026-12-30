@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 
-const SCHEMA = `
+// Version 1 of the schema. Later changes are in MIGRATIONS below.
+export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   username      TEXT NOT NULL UNIQUE,
@@ -87,6 +88,215 @@ CREATE TABLE IF NOT EXISTS read_state (
 );
 `;
 
+// Each entry takes the database from one version to the next. SCHEMA above is
+// version 1; never edit a migration that has shipped, add a new one.
+const MIGRATIONS = [
+  // 2: profiles, files, replies, pins, mentions, slow mode, moderation
+  `
+ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN pronouns TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN accent TEXT;
+ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'online';
+ALTER TABLE users ADD COLUMN status_text TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN status_emoji TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN avatar TEXT;
+ALTER TABLE users ADD COLUMN banner TEXT;
+ALTER TABLE users ADD COLUMN look TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE rooms ADD COLUMN slow_seconds INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE messages ADD COLUMN reply_to INTEGER REFERENCES messages(id) ON DELETE SET NULL;
+ALTER TABLE messages ADD COLUMN pinned_at INTEGER;
+ALTER TABLE messages ADD COLUMN mentions_all INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX messages_pinned ON messages(room_id, pinned_at) WHERE pinned_at IS NOT NULL;
+
+ALTER TABLE members ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE invites ADD COLUMN max_uses INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE mentions (
+  message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (message_id, user_id)
+);
+CREATE INDEX mentions_user ON mentions(user_id);
+
+CREATE TABLE bans (
+  space_id    INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  banned_by   INTEGER NOT NULL,
+  reason      TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (space_id, user_id)
+);
+
+CREATE TABLE audit_log (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  space_id        INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  actor_id        INTEGER NOT NULL,
+  action          TEXT NOT NULL,
+  target_user_id  INTEGER,
+  detail          TEXT NOT NULL DEFAULT '{}',
+  created_at      INTEGER NOT NULL
+);
+CREATE INDEX audit_space ON audit_log(space_id, id);
+
+-- An uploaded file. It belongs to a message once it is attached to one.
+CREATE TABLE files (
+  token       TEXT PRIMARY KEY,
+  owner_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  type        TEXT NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN ('image', 'video', 'audio', 'file')),
+  size        INTEGER NOT NULL,
+  width       INTEGER,
+  height      INTEGER,
+  message_id  INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX files_message ON files(message_id);
+`,
+  // 3: custom roles and permissions, categories, threads, notification levels, favourites
+  `
+-- What everyone in the space may do. 63 = see, send, react, attach, start threads, invite.
+ALTER TABLE spaces ADD COLUMN everyone_perms INTEGER NOT NULL DEFAULT 63;
+
+-- A higher position stands above a lower one.
+CREATE TABLE roles (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  space_id    INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  color       TEXT,
+  perms       INTEGER NOT NULL DEFAULT 0,
+  position    INTEGER NOT NULL,
+  hoist       INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX roles_space ON roles(space_id, position);
+
+CREATE TABLE member_roles (
+  space_id  INTEGER NOT NULL,
+  user_id   INTEGER NOT NULL,
+  role_id   INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  PRIMARY KEY (space_id, user_id, role_id),
+  FOREIGN KEY (space_id, user_id) REFERENCES members(space_id, user_id) ON DELETE CASCADE
+);
+CREATE INDEX member_roles_role ON member_roles(role_id);
+
+-- What one room grants or takes away. role_id 0 stands for everyone.
+CREATE TABLE room_overrides (
+  room_id  INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  role_id  INTEGER NOT NULL DEFAULT 0,
+  allow    INTEGER NOT NULL DEFAULT 0,
+  deny     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (room_id, role_id)
+);
+
+CREATE TABLE categories (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  space_id  INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  name      TEXT NOT NULL,
+  position  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX categories_space ON categories(space_id, position);
+ALTER TABLE rooms ADD COLUMN category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL;
+
+-- A thread is a room that hangs off a message in another room.
+ALTER TABLE rooms ADD COLUMN parent_id INTEGER REFERENCES rooms(id) ON DELETE CASCADE;
+ALTER TABLE rooms ADD COLUMN root_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL;
+ALTER TABLE rooms ADD COLUMN created_by INTEGER;
+ALTER TABLE rooms ADD COLUMN closed INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX rooms_thread_root ON rooms(root_message_id) WHERE root_message_id IS NOT NULL;
+CREATE INDEX rooms_parent ON rooms(parent_id) WHERE parent_id IS NOT NULL;
+
+-- People hear about a thread only once they follow it.
+CREATE TABLE thread_follows (
+  room_id  INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (room_id, user_id)
+);
+CREATE INDEX thread_follows_user ON thread_follows(user_id);
+
+-- How loudly a space or a room may call for someone's attention.
+CREATE TABLE notify (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope      TEXT NOT NULL CHECK (scope IN ('space', 'room')),
+  target_id  INTEGER NOT NULL,
+  level      TEXT NOT NULL CHECK (level IN ('all', 'mentions', 'none')),
+  PRIMARY KEY (user_id, scope, target_id)
+);
+
+CREATE TABLE favourites (
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  room_id     INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (user_id, room_id)
+);
+
+CREATE INDEX messages_author ON messages(author_id, id);
+`,
+  // 4: custom emoji, polls, link previews
+  `
+-- A custom emoji is a small picture with a name. It belongs to a space.
+CREATE TABLE emoji (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  space_id    INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  file        TEXT NOT NULL,
+  created_by  INTEGER,
+  created_at  INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX emoji_name ON emoji(space_id, name);
+CREATE INDEX emoji_file ON emoji(file);
+
+-- Which custom emoji a message shows, under the name the message wrote it with.
+CREATE TABLE message_emoji (
+  message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  emoji_id    INTEGER NOT NULL REFERENCES emoji(id) ON DELETE CASCADE,
+  PRIMARY KEY (message_id, name)
+);
+CREATE INDEX message_emoji_emoji ON message_emoji(emoji_id);
+
+-- A poll rides on a message.
+CREATE TABLE polls (
+  message_id  INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  question    TEXT NOT NULL,
+  multiple    INTEGER NOT NULL DEFAULT 0,
+  closes_at   INTEGER,
+  closed_at   INTEGER
+);
+CREATE TABLE poll_options (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id  INTEGER NOT NULL REFERENCES polls(message_id) ON DELETE CASCADE,
+  position    INTEGER NOT NULL,
+  label       TEXT NOT NULL
+);
+CREATE INDEX poll_options_message ON poll_options(message_id, position);
+CREATE TABLE poll_votes (
+  option_id   INTEGER NOT NULL REFERENCES poll_options(id) ON DELETE CASCADE,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (option_id, user_id)
+);
+CREATE INDEX poll_votes_user ON poll_votes(user_id);
+
+-- What a link in a message points at: read once by the server, then kept.
+CREATE TABLE previews (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id   INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  url          TEXT NOT NULL,
+  title        TEXT NOT NULL DEFAULT '',
+  description  TEXT NOT NULL DEFAULT '',
+  site         TEXT NOT NULL DEFAULT '',
+  image        TEXT,
+  created_at   INTEGER NOT NULL
+);
+CREATE INDEX previews_message ON previews(message_id);
+CREATE INDEX previews_image ON previews(image) WHERE image IS NOT NULL;
+ALTER TABLE messages ADD COLUMN no_previews INTEGER NOT NULL DEFAULT 0;
+`,
+];
+
 /**
  * Opens (and if needed creates) the database. Everything is synchronous:
  * node:sqlite runs in-process, which keeps transactions trivially correct.
@@ -97,7 +307,18 @@ export function openDb(file) {
   raw.exec('PRAGMA busy_timeout = 5000');
   if (file !== ':memory:') raw.exec('PRAGMA journal_mode = WAL');
   raw.exec(SCHEMA);
-  raw.exec('PRAGMA user_version = 1');
+  const version = Math.max(1, raw.prepare('PRAGMA user_version').get().user_version);
+  for (let next = version; next <= MIGRATIONS.length; next += 1) {
+    raw.exec('BEGIN IMMEDIATE');
+    try {
+      raw.exec(MIGRATIONS[next - 1]);
+      raw.exec(`PRAGMA user_version = ${next + 1}`);
+      raw.exec('COMMIT');
+    } catch (err) {
+      raw.exec('ROLLBACK');
+      throw err;
+    }
+  }
 
   const cache = new Map();
   const stmt = (sql) => {

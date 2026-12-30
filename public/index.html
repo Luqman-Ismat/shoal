@@ -4,19 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Shoal</title>
+  <title>Harmonize</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <script src="/theme.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <noscript><p class="noscript">Shoal needs JavaScript to run.</p></noscript>
+  <noscript><p class="noscript">Harmonize needs JavaScript to run.</p></noscript>
 
   <section id="auth" class="auth" hidden>
     <form id="authForm" class="auth-card" novalidate>
-      <img src="/favicon.svg" alt="" width="52" height="52">
-      <h1>Shoal</h1>
+      <img src="/favicon.svg" alt="" width="56" height="56">
+      <h1>Harmonize</h1>
       <p id="authLead" class="muted">Sign in to this server.</p>
       <label>Username
         <input id="authUsername" autocomplete="username" maxlength="32" autocapitalize="none" spellcheck="false" required>
@@ -35,11 +35,20 @@
 
   <div id="shell" class="shell" hidden>
     <header class="topbar">
-      <button id="menuBtn" class="icon-btn narrow-only" type="button" aria-label="Show rooms">&#9776;</button>
-      <a class="brand" href="#/"><img src="/favicon.svg" alt="" width="26" height="26"><span>Shoal</span></a>
+      <div class="bar-side">
+        <button id="menuBtn" class="icon-btn narrow-only" type="button" aria-label="Show rooms">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <a class="brand" href="#/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Harmonize</span></a>
+      </div>
       <nav id="spaceTabs" class="space-tabs" aria-label="Spaces"></nav>
-      <button id="themeBtn" class="icon-btn" type="button"></button>
-      <button id="userBtn" class="user-chip" type="button" aria-label="Your profile"></button>
+      <div class="bar-side end">
+        <button id="switchBtn" class="tone go" type="button" aria-haspopup="dialog" title="Go to a room, a thread or a person (Ctrl or Cmd and K)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM16.5 16.5L20 20"/></svg><span>Go to</span>
+        </button>
+        <button id="themeBtn" class="tone" type="button" aria-haspopup="dialog">Look</button>
+        <button id="userBtn" class="user-chip" type="button" aria-label="Your profile"></button>
+      </div>
     </header>
 
     <div id="banner" class="banner" role="status" hidden>Connection lost. Reconnecting…</div>
@@ -54,13 +63,43 @@
         <button id="jumpBtn" class="jump" type="button" hidden>New messages ↓</button>
         <div id="typing" class="typing" aria-live="polite"></div>
         <form id="composer" class="composer">
+          <div id="composerExtras" class="composer-extras" hidden></div>
+          <input id="fileInput" type="file" multiple hidden>
+          <button id="attachBtn" class="icon-btn" type="button" aria-label="Attach files" title="Attach files">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.6 17.3a1.7 1.7 0 0 1-2.4-2.4l7.4-7.4"/></svg>
+          </button>
+          <button id="pollBtn" class="icon-btn" type="button" aria-label="Ask a poll" title="Ask a poll" aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>
+          </button>
           <textarea id="composerInput" rows="1" maxlength="4000" aria-label="Message"></textarea>
-          <button class="btn primary" type="submit">Send</button>
+          <button id="emojiBtn" class="icon-btn" type="button" aria-label="Add an emoji" title="Add an emoji" aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM8.5 14.5c.9 1.2 2.1 1.8 3.5 1.8s2.6-.6 3.5-1.8M9 10h.01M15 10h.01"/></svg>
+          </button>
+          <button id="sendBtn" class="btn primary" type="submit">Send</button>
         </form>
       </main>
 
       <aside id="members" class="members" aria-label="Members"></aside>
     </div>
+
+    <nav id="dock" class="dock" aria-label="Quick access">
+      <button id="dockInbox" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13l3-8h10l3 8v6H4v-6zM4 13h5a3 3 0 0 0 6 0h5"/></svg>
+        <span>Inbox</span><span id="dockCount" class="badge mention" hidden></span>
+      </button>
+      <button id="dockRooms" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        <span>Rooms</span>
+      </button>
+      <button id="dockGo" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM16.5 16.5L20 20"/></svg>
+        <span>Go to</span>
+      </button>
+      <button id="dockPeople" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20a6 6 0 0 1 12 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.5"/></svg>
+        <span>People</span>
+      </button>
+    </nav>
   </div>
 
   <dialog id="dialog" class="dialog"></dialog>

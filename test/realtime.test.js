@@ -26,13 +26,13 @@ describe('realtime', () => {
     const roomId = space.rooms[0].id;
     const [ownerWs, memberWs, outsiderWs] = await Promise.all([owner.connect(), member.connect(), outsider.connect()]);
 
-    const sent = (await owner.post(`/rooms/${roomId}/messages`, { body: 'hello shoal' })).body.message;
+    const sent = (await owner.post(`/rooms/${roomId}/messages`, { body: 'hello harmonize' })).body.message;
     const got = await memberWs.waitFor(ofType('message.new'));
     assert.deepEqual(got.message, sent);
     await ownerWs.waitFor(ofType('message.new'), 2000);
 
-    await owner.patch(`/messages/${sent.id}`, { body: 'hello, shoal' });
-    assert.equal((await memberWs.waitFor(ofType('message.edit'))).message.body, 'hello, shoal');
+    await owner.patch(`/messages/${sent.id}`, { body: 'hello, harmonize' });
+    assert.equal((await memberWs.waitFor(ofType('message.edit'))).message.body, 'hello, harmonize');
 
     await member.put(`/messages/${sent.id}/reactions/${encodeURIComponent('🎉')}`);
     const reacted = await ownerWs.waitFor(ofType('reaction.update'));
@@ -98,7 +98,11 @@ describe('realtime', () => {
     const { code } = (await owner.post(`/spaces/${space.id}/invites`)).body.invite;
     await member.post(`/invites/${code}/join`);
     const joined = await ownerWs.waitFor(ofType('member.join'));
-    assert.deepEqual(joined.member, { ...member.user, role: 'member', online: true });
+    assert.deepEqual(joined.member, {
+      id: member.user.id, username: member.user.username, displayName: member.user.displayName,
+      avatar: null, accent: null, statusText: '', statusEmoji: '', online: true, status: 'online',
+      role: 'member', mutedUntil: 0, roles: [],
+    });
 
     const room = (await owner.post(`/spaces/${space.id}/rooms`, { name: 'plans' })).body.room;
     assert.deepEqual((await memberWs.waitFor(ofType('room.new'))).room, room);
