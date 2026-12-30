@@ -34,6 +34,7 @@ export function fill(el, ...children) {
 
 export const ICONS = {
   plus: 'M12 5v14M5 12h14',
+  menu: 'M4 7h16M4 12h16M4 17h16',
   close: 'M6 6l12 12M18 6L6 18',
   edit: 'M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4',
   trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5',
@@ -55,6 +56,19 @@ export const ICONS = {
   lock: 'M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6z',
   check: 'M5 12l5 5 9-10',
   download: 'M12 4v11M7 10l5 5 5-5M5 20h14',
+  voice: 'M4 10v4h3l5 4V6L7 10H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11',
+  voiceOff: 'M4 10v4h3l5 4V6L7 10H4zM16 9.5l5 5M21 9.5l-5 5',
+  mic: 'M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4M9 21h6',
+  micOff: 'M9 6a3 3 0 0 1 6 0v5M15 14.2A3 3 0 0 1 9 11V9M6 11a6 6 0 0 0 10.5 4M18 11v1M12 17v4M9 21h6M4 4l16 16',
+  headphones: 'M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1v-5zM20 14h-3v6h2a1 1 0 0 0 1-1v-5z',
+  headphonesOff: 'M4 14v-2c0-1.6.5-3.1 1.3-4.3M8 5a8 8 0 0 1 12 7v2M4 14h3v6H5a1 1 0 0 1-1-1v-5zM20 14h-3v2M19 20a1 1 0 0 0 1-1M4 4l16 16',
+  camera: 'M4 7h10a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1zM15 10.5l6-3v9l-6-3',
+  cameraOff: 'M9 7h5a1 1 0 0 1 1 1v5M15 16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h1M15 10.5l6-3v9M4 4l16 16',
+  screen: 'M3 5h18v11H3zM8 20h8M12 16v4',
+  phone: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A15 15 0 0 1 4 5a1 1 0 0 1 1-1z',
+  hangup: 'M3 14c5-5 13-5 18 0l-2 3-4-1.5v-3a10 10 0 0 0-6 0v3L5 17l-2-3z',
+  expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
 };
 
 /** A line icon drawn on a 24 unit grid. It takes the colour of its button. */

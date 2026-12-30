@@ -17,7 +17,9 @@ import { registerInbox } from './inbox.js';
 import { createEmoji } from './emoji.js';
 import { createPolls } from './polls.js';
 import { createPreviews } from './previews.js';
-import { createAccess, P, ALL, DM_PERMS, ROOM_BITS, has } from './access.js';
+import { createVoice } from './voice.js';
+import { startStun } from './stun.js';
+import { createAccess, P, ALL, DM_PERMS, ROOM_BITS, DEFAULT_EVERYONE, has } from './access.js';
 import * as v from './validate.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -48,7 +50,7 @@ const SECURITY_HEADERS = {
 const USER_COLS = `u.id, u.username, u.display_name AS displayName, u.avatar, u.accent,
   u.status, u.status_text AS statusText, u.status_emoji AS statusEmoji`;
 
-const ROOM_COLS = `id, space_id AS spaceId, name, topic, position, slow_seconds AS slowSeconds, category_id AS categoryId,
+const ROOM_COLS = `id, space_id AS spaceId, name, topic, kind, position, slow_seconds AS slowSeconds, category_id AS categoryId,
   parent_id AS parentId, root_message_id AS rootMessageId, closed, created_by AS createdBy`;
 
 const MESSAGE_SELECT = `
@@ -101,6 +103,11 @@ const MENTION = /(?<![\p{L}\p{N}_.@/])@([a-z0-9_.]{2,32})/giu;
  *   maxEmoji       how many custom emoji one space may have (default 500)
  *   linkPreviews   set false to never fetch the pages that messages link to
  *   previewsUnsafeLocal  lets link previews reach servers on this machine. For tests only.
+ *   maxVoice       how many people one voice room holds (default 12)
+ *   stunPort       UDP port for the built in STUN server; null (default) leaves it off
+ *   stunHost       address the STUN server listens on (default 0.0.0.0)
+ *   iceServers     extra STUN or TURN servers handed to browsers: [{ urls, username, credential }]
+ *   iceRelayOnly   browsers connect only through a TURN server, so people in a call never learn each other's address
  */
 export function createApp(options = {}) {
   const config = {
@@ -114,6 +121,12 @@ export function createApp(options = {}) {
     maxEmoji: options.maxEmoji ?? 500,
     linkPreviews: options.linkPreviews ?? true,
     previewsUnsafeLocal: options.previewsUnsafeLocal ?? false,
+    maxVoice: options.maxVoice ?? 12,
+    voiceRecheckMs: options.voiceRecheckMs ?? 3000,
+    stunPort: options.stunPort ?? null,
+    stunHost: options.stunHost ?? '0.0.0.0',
+    iceServers: options.iceServers ?? [],
+    iceRelayOnly: options.iceRelayOnly ?? false,
     log: options.log ?? console,
   };
 
@@ -124,6 +137,8 @@ export function createApp(options = {}) {
   const filesDir = options.filesDir ?? tempFilesDir ?? path.join(path.dirname(config.dbPath), 'files');
 
   const db = openDb(config.dbPath);
+  let voice = null; // set once the routes it leans on exist
+  let stun = null;
   const files = createFiles({ dir: filesDir, db, maxBytes: config.maxUploadBytes });
   const hub = new Hub();
   const limiter = new RateLimiter();
@@ -460,7 +475,7 @@ export function createApp(options = {}) {
   }
 
   const roomShape = (row, overrides) => ({
-    id: row.id, spaceId: row.spaceId, name: row.name, topic: row.topic, position: row.position,
+    id: row.id, spaceId: row.spaceId, name: row.name, topic: row.topic, kind: row.kind, position: row.position,
     slowSeconds: row.slowSeconds, categoryId: row.categoryId, overrides,
   });
 
@@ -540,7 +555,7 @@ export function createApp(options = {}) {
     space.categories = db.all('SELECT id, name, position FROM categories WHERE space_id = ? ORDER BY position, id', spaceId);
     space.emoji = customEmoji.inSpace(spaceId);
     space.rooms = db.all(
-      `SELECT r.id, r.space_id AS spaceId, r.name, r.topic, r.position, r.slow_seconds AS slowSeconds, r.category_id AS categoryId,
+      `SELECT r.id, r.space_id AS spaceId, r.name, r.topic, r.kind, r.position, r.slow_seconds AS slowSeconds, r.category_id AS categoryId,
               ${UNREAD} AS unread, ${MENTIONED} AS mentions, ${DIRECT} AS direct,
               (SELECT level FROM notify n WHERE n.user_id = ? AND n.scope = 'room' AND n.target_id = r.id) AS notify,
               EXISTS (SELECT 1 FROM favourites f WHERE f.user_id = ? AND f.room_id = r.id) AS favourite
@@ -594,6 +609,7 @@ export function createApp(options = {}) {
       db.run('DELETE FROM members WHERE space_id = ? AND user_id = ?', spaceId, userId); // their roles go with them
     });
     hub.send(audience, { type: 'member.leave', spaceId, userId });
+    voice.recheck(); // out of the space is out of its voice rooms
   }
 
   function liveInvite(code) {
@@ -682,8 +698,11 @@ export function createApp(options = {}) {
       dms: listDms(userId),
       limits: {
         uploadBytes: config.maxUploadBytes, filesPerMessage: LIMITS.filesPerMessage, messageLength: MESSAGE_LENGTH,
-        emojiBytes: LIMITS.emojiBytes, emojiPerSpace: config.maxEmoji,
+        emojiBytes: LIMITS.emojiBytes, emojiPerSpace: config.maxEmoji, voicePeople: config.maxVoice,
       },
+      // Who is in each voice room, and what browsers need to reach each other.
+      voice: voice.snapshot(userId),
+      rtc: { stunPort: stun?.port ?? null, iceServers: config.iceServers, relayOnly: config.iceRelayOnly },
     };
   });
 
@@ -736,7 +755,7 @@ export function createApp(options = {}) {
 
     const spaceId = db.tx(() => {
       const now = Date.now();
-      const id = db.run('INSERT INTO spaces (name, owner_id, created_at) VALUES (?, ?, ?)', name, userId, now).lastInsertRowid;
+      const id = db.run('INSERT INTO spaces (name, owner_id, everyone_perms, created_at) VALUES (?, ?, ?, ?)', name, userId, DEFAULT_EVERYONE, now).lastInsertRowid;
       db.run("INSERT INTO members (space_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)", id, userId, now);
       db.run("INSERT INTO rooms (space_id, name, topic, position, created_at) VALUES (?, 'general', '', 0, ?)", id, now);
       return id;
@@ -918,16 +937,17 @@ export function createApp(options = {}) {
     const body = await ctx.json();
     const name = v.roomName(body.name);
     const topic = body.topic === undefined || body.topic === null ? '' : v.topic(body.topic);
+    const kind = body.kind === undefined ? 'text' : v.roomKind(body.kind);
     const categoryId = body.categoryId === undefined || body.categoryId === null ? null : categoryIn(spaceId, body.categoryId);
 
     const stats = db.get('SELECT COUNT(*) AS n, COALESCE(MAX(position), -1) AS last FROM rooms WHERE space_id = ? AND parent_id IS NULL', spaceId);
     if (stats.n >= LIMITS.roomsPerSpace) throw new HttpError(409, 'too_many_rooms', 'This space has too many rooms.');
     if (db.get('SELECT 1 AS ok FROM rooms WHERE space_id = ? AND name = ? AND parent_id IS NULL', spaceId, name)) throw roomNameTaken();
 
-    const id = db.run('INSERT INTO rooms (space_id, name, topic, position, category_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      spaceId, name, topic, stats.last + 1, categoryId, Date.now()).lastInsertRowid;
+    const id = db.run('INSERT INTO rooms (space_id, name, topic, kind, position, category_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      spaceId, name, topic, kind, stats.last + 1, categoryId, Date.now()).lastInsertRowid;
     const room = roomView(id);
-    audit(spaceId, ctx.user.id, 'room.create', null, { room: name });
+    audit(spaceId, ctx.user.id, 'room.create', null, { room: name, kind });
     hub.send(roomAudience({ id, spaceId, parentId: null }), { type: 'room.new', room });
     ctx.status = 201;
     return { room };
@@ -958,6 +978,7 @@ export function createApp(options = {}) {
     if (db.get('SELECT COUNT(*) AS n FROM rooms WHERE space_id = ? AND parent_id IS NULL', room.spaceId).n <= 1) {
       throw new HttpError(409, 'last_room', 'A space needs at least one room.');
     }
+    voice.closeRoom(room.id);
     db.run("DELETE FROM notify WHERE scope = 'room' AND target_id IN (SELECT id FROM rooms WHERE id = ? OR parent_id = ?)", room.id, room.id);
     db.run('DELETE FROM rooms WHERE id = ?', room.id); // its threads go with it; files lose their message and are swept later
     audit(room.spaceId, ctx.user.id, 'room.delete', null, { room: room.name });
@@ -1295,6 +1316,10 @@ export function createApp(options = {}) {
   const customEmoji = createEmoji({ db, marks, HttpError });
   const polls = createPolls({ db, marks, HttpError });
   const previews = createPreviews({ db, files, hub, marks, config, withinLimit, loadMessage, roomAudience, ROOM_COLS, HttpError });
+  voice = createVoice({
+    db, hub, config, roomAccess, roomAudience, has, P, ROOM_COLS,
+    personOf: (userId) => person(db.get(`SELECT ${USER_COLS} FROM users u WHERE u.id = ?`, userId)),
+  });
 
   const kit = {
     db, hub, route, v, HttpError, P, ALL, ROOM_BITS, has, acl, allow, limit, hooks, files, LIMITS, USER_COLS, NEVER, MESSAGE_SELECT,
@@ -1309,6 +1334,7 @@ export function createApp(options = {}) {
   customEmoji.routes(kit);
   polls.routes(kit);
   previews.routes(kit);
+  voice.routes(kit);
 
   // ------------------------------------------------------------- http server
 
@@ -1370,7 +1396,7 @@ export function createApp(options = {}) {
 
   // --------------------------------------------------------------- realtime
 
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 96 * 1024 }); // room for a connection offer
 
   function refuseUpgrade(socket, status) {
     socket.write(`HTTP/1.1 ${status} ${http.STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
@@ -1407,6 +1433,7 @@ export function createApp(options = {}) {
       ws.on('pong', () => { ws.alive = true; });
       ws.on('error', () => ws.terminate());
       ws.on('close', () => {
+        if (!closed) voice.drop(ws);
         if (hub.remove(ws) && !closed && ws.user.status !== 'invisible') {
           hub.send(relatedUserIds(ws.user.id), { type: 'presence', userId: ws.user.id, online: false, status: 'offline' });
         }
@@ -1419,6 +1446,7 @@ export function createApp(options = {}) {
         } catch {
           return;
         }
+        if (voice.handle(ws, event)) return;
         if (event?.type !== 'typing' || !Number.isInteger(event.roomId) || event.roomId < 1) return;
         const now = Date.now();
         if (now - ws.lastTyping < 1500) return;
@@ -1468,6 +1496,14 @@ export function createApp(options = {}) {
 
   let closed = false;
 
+  // Answers "what address do you see me at?" so browsers on different networks can find a way to each other.
+  const ready = config.stunPort === null
+    ? Promise.resolve()
+    : startStun({ port: config.stunPort, host: config.stunHost, log: config.log }).then((started) => {
+      if (closed) started?.close();
+      else stun = started;
+    });
+
   /** Stops the server and releases the database. */
   function close() {
     if (closed) return Promise.resolve();
@@ -1475,6 +1511,8 @@ export function createApp(options = {}) {
     clearInterval(heartbeat);
     clearInterval(sweeper);
     previews.stop();
+    voice.stop();
+    stun?.close();
     limiter.close();
     for (const ws of [...hub.all()]) ws.terminate();
     wss.close();
@@ -1490,5 +1528,5 @@ export function createApp(options = {}) {
     });
   }
 
-  return { server, close, sweepFiles: (olderThanMs) => files.sweep(olderThanMs) };
+  return { server, close, ready, sweepFiles: (olderThanMs) => files.sweep(olderThanMs) };
 }

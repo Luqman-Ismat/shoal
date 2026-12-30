@@ -19,18 +19,21 @@ export const P = {
   MANAGE_SPACE: 1 << 14,
   ADMIN: 1 << 15,
   MANAGE_EMOJI: 1 << 16,
+  CONNECT: 1 << 17,
+  VIDEO: 1 << 18,
+  VOICE_MODERATE: 1 << 19,
 };
 
-export const ALL = (1 << 17) - 1;
+export const ALL = (1 << 20) - 1;
 
 /** What everyone in a new space may do. */
-export const DEFAULT_EVERYONE = P.VIEW | P.SEND | P.REACT | P.ATTACH | P.THREADS | P.INVITE;
+export const DEFAULT_EVERYONE = P.VIEW | P.SEND | P.REACT | P.ATTACH | P.THREADS | P.INVITE | P.CONNECT | P.VIDEO;
 
 /** The permissions one room may grant or take away. The rest belong to the whole space. */
-export const ROOM_BITS = P.VIEW | P.SEND | P.REACT | P.ATTACH | P.THREADS | P.MENTION_ALL | P.PIN | P.MANAGE_MESSAGES;
+export const ROOM_BITS = P.VIEW | P.SEND | P.REACT | P.ATTACH | P.THREADS | P.MENTION_ALL | P.PIN | P.MANAGE_MESSAGES | P.CONNECT | P.VIDEO;
 
 /** What both people in a direct conversation may do. */
-export const DM_PERMS = P.VIEW | P.SEND | P.REACT | P.ATTACH | P.PIN;
+export const DM_PERMS = P.VIEW | P.SEND | P.REACT | P.ATTACH | P.PIN | P.CONNECT | P.VIDEO;
 
 /** In the order they are shown. `room: true` marks the ones a single room can override. */
 export const PERMISSIONS = [
@@ -39,11 +42,14 @@ export const PERMISSIONS = [
   { bit: P.REACT, key: 'react', label: 'Add reactions', hint: 'React to messages with emoji.', room: true },
   { bit: P.ATTACH, key: 'attach', label: 'Attach files', hint: 'Send pictures, video, audio and other files.', room: true },
   { bit: P.THREADS, key: 'threads', label: 'Start threads', hint: 'Open a side conversation on a message.', room: true },
+  { bit: P.CONNECT, key: 'connect', label: 'Join voice', hint: 'Join voice rooms, talk and listen.', room: true },
+  { bit: P.VIDEO, key: 'video', label: 'Share camera and screen', hint: 'Turn on a camera or share a screen in voice rooms.', room: true },
   { bit: P.INVITE, key: 'invite', label: 'Invite people', hint: 'Make invite links.' },
   { bit: P.MENTION_ALL, key: 'mentionAll', label: 'Call on everyone', hint: 'Use @everyone and @here.', room: true },
   { bit: P.PIN, key: 'pin', label: 'Pin messages', hint: 'Pin and unpin messages.', room: true },
   { bit: P.MANAGE_MESSAGES, key: 'manageMessages', label: 'Manage messages', hint: 'Delete other people\'s messages, close and delete threads, and post through slow mode.', room: true },
   { bit: P.TIMEOUT, key: 'timeout', label: 'Time people out', hint: 'Stop a member posting for a while.' },
+  { bit: P.VOICE_MODERATE, key: 'voiceModerate', label: 'Moderate voice', hint: 'Silence people in voice rooms and take them out of a call.' },
   { bit: P.KICK, key: 'kick', label: 'Remove people', hint: 'Remove a member. They can come back with an invite.' },
   { bit: P.BAN, key: 'ban', label: 'Ban people', hint: 'Remove someone and stop them coming back.' },
   { bit: P.MANAGE_ROOMS, key: 'manageRooms', label: 'Manage rooms', hint: 'Create, edit, arrange and delete rooms and categories.' },

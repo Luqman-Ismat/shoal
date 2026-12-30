@@ -42,6 +42,11 @@ export function password(value) {
 export const displayName = (value) => name(value, 'invalid_display_name', 'Display name', 32);
 export const spaceName = (value) => name(value, 'invalid_space_name', 'Space name', 50);
 
+export function roomKind(value) {
+  if (value !== 'text' && value !== 'voice') throw new HttpError(400, 'invalid_kind', 'kind must be "text" or "voice".');
+  return value;
+}
+
 export function roomName(value) {
   if (typeof value !== 'string') throw bad('invalid_room_name', 'Room name must be text.');
   const cleaned = value.normalize('NFC').replace(NAME_JUNK, '').trim().toLowerCase().replace(/\s+/g, '-');

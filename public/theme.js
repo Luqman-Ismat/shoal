@@ -14,12 +14,12 @@
     danger: null,
     ground: Object.freeze({ light: null, dark: null }), // page colour, per tone
     ink: Object.freeze({ light: null, dark: null }), // text colour, per tone
-    glass: 58, // how strongly the glass is tinted: 0 clear, 100 solid
-    frost: 100, // blur behind the glass, percent of the built in amount
-    rim: 100, // strength of the rim light on glass
-    round: 100, // corner roundness: 0 square, 100 capsules
-    field: 100, // strength of the soft light behind everything
-    grid: true, // the faint drafting grid
+    glass: 92, // how solid panels and glass are: 0 clear, 100 solid
+    frost: 60, // blur behind the glass, percent of the full amount
+    rim: 25, // strength of the rim light on glass
+    round: 45, // corner roundness: 0 square, 100 capsules
+    field: 35, // strength of the soft light behind everything
+    grid: false, // a faint drafting grid
     textSize: 15,
     density: 'cozy', // compact, cozy or roomy
     display: 'shoulders', // font for names and figures
@@ -56,7 +56,8 @@
   };
 
   const PRESETS = [
-    { name: 'Glass', note: 'The built in look', look: {} },
+    { name: 'Plain', note: 'The built in look', look: {} },
+    { name: 'Glass', note: 'Clear panels, frost and glow', look: { glass: 58, frost: 100, rim: 100, round: 100, field: 100, grid: true } },
     { name: 'Sheet', note: 'Square, solid, hairlines', look: { glass: 100, frost: 0, rim: 0, round: 0, field: 0 } },
     {
       name: 'Mono',
@@ -70,7 +71,7 @@
       name: 'Plum',
       note: 'Night plum, cream and gold',
       look: {
-        accent: '#f4c13d', attention: '#ff9a4d', danger: '#e2454a', round: 20, rim: 60, glass: 72,
+        accent: '#f4c13d', attention: '#ff9a4d', danger: '#e2454a', round: 20, rim: 60, glass: 80,
         ground: { light: '#fff3d9', dark: '#1f1428' }, ink: { light: '#15121a', dark: '#fff3d9' },
       },
     },
@@ -220,7 +221,7 @@
     set('--rim', look.rim === DEFAULTS.rim ? null : look.rim / 100);
     set('--round', look.round === DEFAULTS.round ? null : look.round / 100);
     set('--field', look.field === DEFAULTS.field ? null : look.field / 100);
-    set('--grid', look.grid ? null : 0);
+    set('--grid', look.grid === DEFAULTS.grid ? null : (look.grid ? 1 : 0));
     set('--density', look.density === DEFAULTS.density ? null : DENSITY[look.density]);
     set('--display', look.display === DEFAULTS.display ? null : FONTS[look.display]);
     set('--sans', look.text === DEFAULTS.text ? null : FONTS[look.text]);

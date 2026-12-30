@@ -295,6 +295,12 @@ CREATE INDEX previews_message ON previews(message_id);
 CREATE INDEX previews_image ON previews(image) WHERE image IS NOT NULL;
 ALTER TABLE messages ADD COLUMN no_previews INTEGER NOT NULL DEFAULT 0;
 `,
+  // 5: voice rooms. A room is for text, or for voice with its own text chat.
+  `
+ALTER TABLE rooms ADD COLUMN kind TEXT NOT NULL DEFAULT 'text';
+-- Everyone who could already take part may join voice and share a camera or screen (131072 + 262144).
+UPDATE spaces SET everyone_perms = everyone_perms | 393216 WHERE everyone_perms & 2;
+`,
 ];
 
 /**

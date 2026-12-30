@@ -29,7 +29,10 @@ function sentence(entry) {
     case 'member.unban': return `lifted the ban on ${name(target)}`;
     case 'member.timeout': return `timed out ${name(target)} for ${duration(detail.seconds ?? 0)}`;
     case 'member.timeout.end': return `ended the timeout of ${name(target)}`;
-    case 'room.create': return `created ${room}`;
+    case 'room.create': return `created ${detail.kind === 'voice' ? 'the voice room ' : ''}${room}`;
+    case 'voice.silence': return `silenced ${name(target)} in ${room}`;
+    case 'voice.unsilence': return `let ${name(target)} speak again in ${room}`;
+    case 'voice.disconnect': return `took ${name(target)} out of the call in ${room}`;
     case 'room.update': return `changed ${room}`;
     case 'room.delete': return `deleted ${room}`;
     case 'message.delete': return `deleted a message by ${name(target)} in ${room}`;

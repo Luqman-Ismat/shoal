@@ -3,12 +3,13 @@
 A small, self-hostable, open source community chat server. One Node process, one SQLite file, no build step.
 
 - **Spaces** for communities, each with its own **rooms** in **categories** you arrange
-- **Custom roles** with 17 permissions, a colour and an order, and **room permissions**: private rooms, read-only rooms, or any permission set role by role
+- **Custom roles** with 20 permissions, a colour and an order, and **room permissions**: private rooms, read-only rooms, or any permission set role by role
 - **Threads** on any message, listed per room and never hidden for being old
 - An **inbox**: everything that calls on you, everything unread and your favourite rooms, across every space, with mark-read for a room, a space or everything
 - **Notification levels** per space and per room, where "nothing" means no badge and no count at all
 - **Go to** (Ctrl or Cmd and K): type a few letters to reach any room, thread or person
-- **Direct messages** between people who share a space
+- **Direct messages** between people who share a space, which can turn into a call
+- **Voice rooms**: drop in and talk, with camera and screen sharing, each with its own chat. Sound and picture go straight from browser to browser, encrypted, and never through the server
 - **Realtime** everything over WebSocket: messages, edits, deletions, reactions, typing notices, presence
 - **Replies**, **pinned messages**, **@mentions** with their own unread count
 - **Search** in a room, a space or everywhere you can read, filtered by author, date, kind of attachment, pins and mentions
@@ -20,12 +21,12 @@ A small, self-hostable, open source community chat server. One Node process, one
 - **Profiles**: picture, banner, colour, pronouns, a few words about you, status (online, away, do not disturb, invisible) and a custom status
 - **Moderation**: timeouts, bans, slow mode, an audit log, invite links with a use limit and an expiry you choose
 - Any emoji as a reaction, and formatting: `**bold**`, `*italic*`, `__underline__`, `~~strike~~`, `||spoiler||`, `` `code` ``, fenced code blocks, `> quotes`, `# headings`, lists and links
-- A **look editor**: colours, glass, corners, type, density and your own CSS, saved with your account
+- A **look editor**: colours, panels, corners, type, density and your own CSS, saved with your account
 - Works on phones, with a bottom bar that puts the inbox, rooms, Go to and people under one thumb
 
-**Nothing is behind a payment.** There are no paid tiers, boosts or perks. The limits that exist (upload size, message length) are set by whoever runs the server, for everyone alike.
+**Nothing is behind a payment.** There are no paid tiers, boosts or perks. The limits that exist (upload size, message length, people in a call) are set by whoever runs the server, for everyone alike.
 
-Not built yet: voice and video, forum rooms, stickers, bots and webhooks, and more. The [feature map](#feature-map) lists what exists and what does not.
+Not built yet: forum rooms, stickers, bots and webhooks, and more. The [feature map](#feature-map) lists what exists and what does not.
 
 ## Quick start
 
@@ -54,6 +55,11 @@ Set these environment variables before `npm start`.
 | `REGISTRATION`   | `open`      | Set to `closed` to stop new sign-ups once your people have accounts. |
 | `MAX_EMOJI`      | `500`       | How many custom emoji one space may have. It is the same for every space. |
 | `LINK_PREVIEWS`  | on          | Set to `off` to stop the server fetching linked pages. Links still work; they just get no preview. |
+| `MAX_VOICE`      | `12`        | How many people one voice room holds, from 2 to 50. See [Voice and video](#voice-and-video). |
+| `STUN_PORT`      | `3478` or off | UDP port of the built in STUN server, or `off`. It is on by default when `HOST` is not a loopback address or `TRUST_PROXY=1`, and off otherwise. |
+| `STUN_HOST`      | `0.0.0.0`   | Address the STUN server listens on. |
+| `ICE_SERVERS`    | none        | Extra STUN or TURN servers for calls, as JSON: `[{"urls":"turn:turn.example.org:3478","username":"u","credential":"p"}]`. |
+| `ICE_RELAY_ONLY` | off         | Set to `1` to send every call through your TURN server, so people in a call never learn each other's address. Needs a TURN server in `ICE_SERVERS`. |
 | `SECURE_COOKIES` | off         | Set to `1` when served over HTTPS so the session cookie is HTTPS-only. |
 | `TRUST_PROXY`    | off         | Set to `1` behind a reverse proxy so Harmonize reads `X-Forwarded-For` and `X-Forwarded-Host`. |
 
@@ -63,13 +69,23 @@ Put Harmonize behind a reverse proxy that terminates HTTPS (Caddy, nginx, a tunn
 
 Only set `TRUST_PROXY=1` when a proxy you control is in front. Without one, clients could forge those headers.
 
+### Voice and video
+
+Calls are made by the browsers themselves. Each browser sends its sound and picture directly to every other browser in the room, encrypted between them (WebRTC). The server only keeps the list of who is in which room and passes their connection offers along. What that means for running a server:
+
+- **HTTPS is required.** Browsers hand out microphones, cameras and screens only on HTTPS pages, or on `localhost`. Over plain HTTP people can join and listen, and nothing more.
+- **Open UDP port 3478** to the server. Harmonize answers STUN there itself: a browser asks "what address do you see me at?" and uses the answer to reach the others. No outside service is contacted. A reverse proxy does not carry UDP, so the port has to be reachable directly.
+- **Some networks need a relay.** Strict firewalls and some mobile networks do not let two browsers reach each other at all. Run a TURN server such as [coturn](https://github.com/coturn/coturn) and name it in `ICE_SERVERS`. Its username and password are sent to every signed-in person, so give it credentials of its own.
+- **Calls are for small groups.** Everyone sends to everyone, so each person's upload grows with the room. Voice is comfortable up to the default of 12 people; with cameras on, about 6. `MAX_VOICE` sets the cap. Larger rooms need a media server, which Harmonize does not have yet.
+- **People in a call can learn each other's network address**, as in any direct call. `ICE_RELAY_ONLY=1` sends everything through your TURN server instead, at the cost of its bandwidth.
+
 ## Tests
 
 ```bash
 npm test
 ```
 
-The suite starts real servers on free ports with in-memory databases and covers accounts, messages, reactions, unread counts, direct messages, realtime delivery, the HTTP hardening, replies, pins, mentions, search and its filters, slow mode, profiles, uploads, moderation, roles and permissions, room permissions, categories, threads, the inbox, notification levels, favourites, room export, custom emoji, polls, link previews and the guard on what the server may fetch, and upgrading an older database. The tests never reach the internet: link previews are tried against a small site the test starts itself.
+The suite starts real servers on free ports with in-memory databases and covers accounts, messages, reactions, unread counts, direct messages, realtime delivery, the HTTP hardening, replies, pins, mentions, search and its filters, slow mode, profiles, uploads, moderation, roles and permissions, room permissions, categories, threads, the inbox, notification levels, favourites, room export, custom emoji, polls, link previews and the guard on what the server may fetch, voice rooms (joining, moving, permissions, moderation, passing offers) and the STUN server, and upgrading an older database. The tests never reach the internet: link previews are tried against a small site the test starts itself.
 
 ## How it is built
 
@@ -82,6 +98,8 @@ server/
   threads.js    threads: side conversations that hang off a message
   inbox.js      the inbox, marking read in bulk, notification levels, favourites, room export
   moderation.js bans, timeouts, the audit log, invite management
+  voice.js      voice rooms: who is in which, and passing connection offers between them
+  stun.js       a small STUN server, so browsers can find a way to each other
   emoji.js      custom emoji: a space's own, linked to the messages that use them
   polls.js      polls: asking, voting, closing
   previews.js   link previews: read in the background, kept with the message
@@ -104,6 +122,7 @@ public/         the web client: plain HTML, CSS and a few JavaScript modules
   look-editor.js  the look editor
   emoji.js        the emoji picker and the custom emoji manager
   polls.js        asking a poll, and a poll inside a message
+  voice.js        calls: the connections between browsers, the stage, the controls
   files.js, admin.js, dom.js
 test/           node:test suites
 ```
@@ -120,6 +139,8 @@ The only dependency is [`ws`](https://github.com/websockets/ws). SQLite comes fr
 - The client never inserts user text as HTML, and the server sends a strict Content-Security-Policy.
 - Sign-in, sign-up, messages, reactions, uploads, searches and invites are rate limited per address or account.
 - Link previews are the one place the server fetches an address someone else chose. It only fetches `http` and `https` on their usual ports, refuses any name that resolves to a private, loopback, link-local or otherwise non-public address, connects to the very address it checked, checks every redirect the same way (three at most), gives up after 8 seconds, reads at most 512 KB of a page and 3 MB of a picture, sends no cookies, and types the picture by its bytes. Each person may cause 20 fetches a minute. The picture is stored and served by this server, so a reader's browser never contacts the linked site. `LINK_PREVIEWS=off` turns all of it off.
+- Sound and picture in a call never reach the server. Browsers encrypt them to each other, and the server sees only who is in a room and the connection offers it passes on, which it does only between people in the same room. A moderator's "silence" is carried out by each person's browser, so it holds against the official client, not against a modified one; taking someone out of the call and room permissions are enforced by the server.
+- The STUN server answers one kind of question ("what is my address?") with a reply about as large as the question, and limits how often one address may ask.
 - Custom emoji are pictures only (PNG, GIF, WebP, JPEG or AVIF, at most 512 KB), typed by their bytes like any upload.
 - Custom CSS in a look only ever applies to the browser of the person who wrote or pasted it. The Content-Security-Policy stops it loading anything from another site.
 
@@ -132,7 +153,7 @@ All routes are under `/api`, take and return JSON, and need the session cookie u
 | Route | Purpose |
 | ----- | ------- |
 | `POST /register`, `POST /login` (no session needed), `POST /logout` | Accounts |
-| `GET /me`, `PATCH /me` | Your account, spaces, rooms, unread and mention counts, direct messages and the server's limits. `PATCH` takes any of `displayName`, `bio`, `pronouns`, `accent`, `status`, `statusText`, `statusEmoji`, `avatar`, `banner`, `look` |
+| `GET /me`, `PATCH /me` | Your account, spaces, rooms, unread and mention counts, direct messages, who is in each voice room (`voice`), what browsers need for calls (`rtc`) and the server's limits. `PATCH` takes any of `displayName`, `bio`, `pronouns`, `accent`, `status`, `statusText`, `statusEmoji`, `avatar`, `banner`, `look` |
 | `GET /users/:id` | Someone's profile, if you share a space or a conversation |
 | `POST /spaces`, `GET|PATCH|DELETE /spaces/:id`, `POST /spaces/:id/leave` | Spaces |
 | `GET|POST /spaces/:id/invites`, `GET|DELETE /invites/:code`, `POST /invites/:code/join` | Invites. `POST` takes `{ "maxUses": 0-100, "expiresIn": seconds }`; `0` means no limit |
@@ -145,7 +166,8 @@ All routes are under `/api`, take and return JSON, and need the session cookie u
 | `PUT /spaces/:id/members/:userId/timeout` | `{ "seconds": n }` stops a member posting and reacting; `0` ends it |
 | `GET /spaces/:id/bans`, `PUT|DELETE /spaces/:id/bans/:userId` | Bans, with an optional `{ "reason" }` |
 | `GET /spaces/:id/audit` | What admins did, newest first (`?before=<id>` pages back) |
-| `POST /spaces/:id/rooms`, `PATCH|DELETE /rooms/:id` | Rooms: `{ "name", "topic", "categoryId" }`. `PATCH` also takes `slowSeconds` |
+| `POST /spaces/:id/rooms`, `PATCH|DELETE /rooms/:id` | Rooms: `{ "name", "topic", "categoryId", "kind" }`, where `kind` is `text` or `voice` and is fixed once made. `PATCH` also takes `slowSeconds` |
+| `PUT|DELETE /rooms/:id/voice/:userId` | For moderators of voice: `PUT { "silenced": true }` silences someone in a call, `DELETE` takes them out of it |
 | `GET|POST /rooms/:id/messages`, `PATCH|DELETE /messages/:id` | Messages (`?before=<id>&limit=<1-100>` pages back). `POST` takes `{ "body", "replyTo", "files": [tokens], "poll" }`. A message carries `emoji` (the custom emoji its text uses), `poll` and `previews` |
 | `GET|POST /spaces/:id/emoji`, `PATCH|DELETE /emoji/:id` | Custom emoji. `POST` takes `{ "name", "file": token }` with a name of 2 to 32 lowercase letters, numbers or underscores; `PATCH` takes `{ "name" }` |
 | `PUT /messages/:id/poll/votes`, `POST /messages/:id/poll/close` | Polls. Ask one with `"poll": { "question", "options": [2 to 10 answers], "multiple", "closesIn": seconds }` on a new message. `PUT` takes `{ "options": [ids] }` and sets your whole vote; an empty list withdraws it |
@@ -165,6 +187,8 @@ All routes are under `/api`, take and return JSON, and need the session cookie u
 
 Connect a WebSocket to `/ws` with the session cookie to receive events: `message.new`, `message.edit`, `message.delete`, `reaction.update`, `poll.update`, `emoji.new`, `emoji.update`, `emoji.delete`, `room.new`, `room.update`, `room.delete`, `space.update`, `space.delete`, `member.join`, `member.leave`, `member.update`, `space.refresh` (roles, permissions or the arrangement changed: fetch the space again), `thread.new`, `thread.update`, `thread.delete`, `thread.follow`, `thread.unfollow`, `presence`, `typing`, `dm.new`, `user.update`. Send `{ "type": "typing", "roomId": n }` to announce typing.
 
+Voice uses the same connection. Send `voice.join { roomId, muted, deafened }` for a voice room or a direct conversation, `voice.state { muted, deafened, video, screen }` when yours changes, `voice.signal { to, data }` to pass a connection offer, answer or route to someone in the same room, and `voice.leave`. The server answers with `voice.joined { roomId, participants }`, sends `voice.update { roomId, participants }` to everyone who can see the room whenever its call changes, delivers `voice.signal { roomId, from, data }`, and sends `voice.left { roomId, reason }` or `voice.error { code, message }` when a call ends for you or cannot start. You are in one call at a time: joining another, or from another device, moves you. Whoever joined later makes the offers.
+
 ### Permissions
 
 Owner and admin are built in and hold everything. Everyone else starts from what the space gives to all members, and each custom role adds to it.
@@ -179,11 +203,20 @@ Owner and admin are built in and hold everything. Everyone else starts from what
 | 32 | Invite people | | 8192 | Manage roles |
 | 64 | Call on everyone | | 16384 | Manage the space |
 | 128 | Pin messages | | 32768 | Administrator |
-| | | | 65536 | Manage emoji |
+| 131072 | Join voice | | 65536 | Manage emoji |
+| 262144 | Share camera and screen | | 524288 | Moderate voice |
 
-A room can allow or deny the first five, plus calling on everyone, pinning and managing messages, for everyone or for one role. Everyone's setting is applied first, then the member's roles, where an allow from any role wins. Administrator cannot be taken away by a room. Roles are ordered: people act only on roles and people below their own highest role.
+A room can allow or deny the first five, plus calling on everyone, pinning, managing messages, joining voice and sharing a camera or screen, for everyone or for one role. Everyone's setting is applied first, then the member's roles, where an allow from any role wins. Administrator cannot be taken away by a room. Roles are ordered: people act only on roles and people below their own highest role.
 
 ## Layout
+
+Three columns, and nothing floating over them: one list on the left, the conversation in the middle, the people on the right.
+
+- **One list for everything.** The inbox, your favourites, your direct messages, then every space with its rooms under it. There is no strip of icons to click through and no second column: every room you can reach is in one place, and each space folds away to just what is new.
+- **The list is yours to size.** Drag its edge, or hide it; the header brings it back. "Only new" cuts it down to rooms where something happened.
+- **Calls stay with you.** A voice room opens without joining it. Once you join, the call sits above the room's chat, and a strip at the foot of the list keeps mute, deafen and leave in reach wherever you go.
+- **Settings are sections, not a scroll.** A space's settings list their parts down the side.
+- **On a phone** the list is a page of its own, with a bar for the inbox, rooms, Go to and people.
 
 The layout was designed against the complaints people most often make about the large hosted chat platforms, gathered from public discussions. Each line is a complaint and what Harmonize does about it.
 
@@ -194,27 +227,28 @@ The layout was designed against the complaints people most often make about the 
 | Too many places to check | One inbox for every space: what names you, what is unread, your favourites. Mark a room, a space or everything read in one action. The tab title counts only what calls on you |
 | Getting around takes many clicks | Go to (Ctrl or Cmd and K) reaches any room, thread or person by typing, and searches messages from the same box |
 | Search cannot find what you know is there | Search a room, a space or everything, by author, date range, kind of attachment, pins and mentions. Threads are searched with their room. Each result says where it is and takes you to it |
-| Threads are easy to miss and vanish | A thread shows under the message it started from with its reply count and last activity, sits under its room in the sidebar while you follow it, and every room lists all its threads. Nothing is hidden for being old |
+| Threads are easy to miss and vanish | A thread shows under the message it started from with its reply count and last activity, sits under its room in the list while you follow it, and every room lists all its threads. Nothing is hidden for being old |
 | Newcomers meet a wall of rooms | Categories fold, and a folded category still shows the room you are in and any with something new. "Only new" hides everything else |
 | Phones need many taps | A bottom bar with the inbox, rooms, Go to and people |
 | Promotions inside the interface | There is nothing to sell, so there are none |
 | Paid looks | The look editor is for everyone |
 | What you wrote is locked in | Any room exports as a Markdown file. The database is one SQLite file and the code is yours to run |
+| Spaces are a strip of icons, each hiding its rooms | Every space and its rooms are in one list, so nothing has to be opened to see what is new in it |
+| Sharp, smooth screen sharing is sold | Shared screens go up to 1440p or their own size, at up to 60 frames a second, for everyone. The only limit is each person's connection |
 | Controls only appear on hover | Room options are reachable by keyboard and always shown on touch screens; states are marked with a shape or a word as well as a colour |
 
-Not answered yet: public read-only pages that search engines can index, jumping to a date inside a room, blocking people, and a native client. Voice and video do not exist yet either.
+Not answered yet: public read-only pages that search engines can index, jumping to a date inside a room, blocking people, and a native client.
 
 ## Look
 
-The interface is liquid glass over a quiet drawing sheet. The rules are set in `public/style.css`:
+The interface is a quiet workbench: solid panels divided by hairlines, with the page showing through only a little. The rules are set in `public/style.css`:
 
-- Glass is the layer that floats: the bar, the side panels, the room title, the composer, menus and dialogs. Messages are never glass; they scroll underneath.
-- The glass is thin and frosted, lit once from the top left, with no rainbow edges. One piece of glass never sits on another.
-- One green does the interactive work. Gold marks what is waiting for you. Red is only for danger.
-- Colour is never the only sign of a state: the current space has a diamond, people who are away have a ring.
+- Panels are plain. Only what really floats over the page is glass: dialogs, menus, toasts and the row of actions on a message. Messages are never glass.
+- One green does the interactive work. Gold marks what is waiting for you, or a control that is switched away from its usual state, such as a muted microphone. Red is only for danger.
+- Colour is never the only sign of a state: the room you are in has a bar at its edge, a muted microphone has a struck-through icon and the word, someone speaking gets a mark as well as a ring.
 - Two tones, light and dark, that follow your system unless you pick one.
 - Presence is told by shape as well as colour: a dot is here, a half is away, a bar is busy, a ring is gone.
-- Motion is quick with a small overshoot, and is off when your system asks for reduced motion. The glass turns solid when your system asks for less transparency.
+- Motion is quick with a small overshoot, and is off when your system asks for reduced motion. Glass turns solid when your system asks for less transparency.
 
 Type is Big Shoulders for names and figures, IBM Plex Sans for text and IBM Plex Mono for labels. The font files are in `public/fonts`, cut down to Latin letters. Other scripts fall back to your system font.
 
@@ -222,11 +256,11 @@ The logo files and how to use them are in [`public/brand`](public/brand/README.m
 
 ### Making it yours
 
-**Look**, in the top bar, opens the editor. Everything changes as you move it:
+**Look**, beside your name at the foot of the list, opens the editor. Everything changes as you move it:
 
-- Six starting points: Glass, Sheet, Mono, Plum, Harbour and Terminal
+- Seven starting points: Plain (the built in look), Glass (clear panels, frost and glow, for those who want more of it), Sheet, Mono, Plum, Harbour and Terminal
 - Tone, the three working colours, and the page and text colour of each tone
-- How tinted, how frosted and how brightly rimmed the glass is, down to no glass at all
+- How solid the panels are, and how frosted and how brightly rimmed the glass is, from none at all to a lot
 - Corners from square to round, the avatar shape, the backdrop light and grid
 - Text size, spacing, both typefaces, and motion
 - Your own CSS, for anything the controls do not reach
@@ -239,11 +273,11 @@ Harmonize is measured against the features of the large hosted chat platforms, w
 
 | Area | Works today | Not built yet |
 | ---- | ----------- | ------------- |
-| Communities | Spaces, rooms with topics, categories and room order, read-only rooms for announcements, private rooms, invite links with use limits and expiry, ownership transfer | Voice and stage rooms, cross-posting announcements, discovery, templates, welcome screen, vanity links |
-| Roles | Owner, admin, custom roles with colours, an order and 17 permissions, roles shown as groups in the member list, per-room permissions for everyone or one role | Role icons, permissions for one person in one room, per-category permissions |
+| Communities | Spaces, text rooms and voice rooms with topics, categories and room order, read-only rooms for announcements, private rooms, invite links with use limits and expiry, ownership transfer | Stage rooms, cross-posting announcements, discovery, templates, welcome screen, vanity links |
+| Roles | Owner, admin, custom roles with colours, an order and 20 permissions, roles shown as groups in the member list, per-room permissions for everyone or one role | Role icons, permissions for one person in one room, per-category permissions |
 | Messaging | Text up to 4,000 characters, edits, deletes, replies, pins, mentions, `@everyone` and `@here` for admins, any emoji as a reaction, custom emoji (animated too, and usable in your other spaces), polls, link previews, files of any type, formatting, spoilers, search, search with filters, typing notices, unread and mention counts, room export | Stickers, anonymous polls, embedded players for linked video, forwarding, voice messages, scheduled events in chat |
 | Threads | Threads on any message, following, closing and reopening, a list of every thread per room | Forum rooms, tags |
-| Voice and video | | Voice rooms, video, screen sharing, stage rooms, soundboard |
+| Voice and video | Voice rooms that keep their own chat, calls in direct messages with a ring, camera, screen sharing with its sound, a large view for one picture, full screen, speaking marks, mute and deafen, volume and mute for each person, choice of microphone, speakers and camera, echo and noise controls, listening without a microphone, rejoining after a lost connection, silencing and removal by moderators | Stage rooms, soundboard, push to talk, recording, virtual backgrounds, a media server for large calls |
 | People | Profiles with picture, banner, colour, pronouns and bio, status and custom status, invisible mode, direct messages | Friends and friend requests, blocking, group direct messages, per-space profiles, notes |
 | Safety | Timeouts, kicks, bans with reasons, slow mode, audit log, rate limits | Automatic moderation rules, verification levels, reports, raid protection, age-restricted rooms |
 | Community tools | | Scheduled events, onboarding, rules screening, server insights |
@@ -261,7 +295,7 @@ What other platforms sell, and what Harmonize does instead:
 | More emoji slots for a space | One limit for every space, set by the server operator with `MAX_EMOJI` |
 | Custom themes | The look editor, for everyone |
 | Files recompressed to save space | Files are stored and served exactly as sent |
-| Better voice and video quality | Not built yet. When it is, quality will be limited only by the server and the network |
+| Better voice and video quality | Cameras up to 1080p and shared screens up to 1440p or their own size, at up to 60 frames a second, for everyone. The only limit is each person's connection |
 
 ## Roadmap
 
@@ -271,7 +305,7 @@ In rough order:
 - Jump to a date in a room, public read-only pages
 - Friends, blocking and group direct messages
 - Webhooks and bots
-- Voice rooms, video and screen sharing (WebRTC)
+- Push to talk, and a media server option for calls larger than a small group
 - Desktop notifications
 - Password reset and account deletion
 

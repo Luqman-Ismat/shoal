@@ -120,8 +120,8 @@ export function openLookEditor({ openDialog, toast, onChange }) {
     }
 
     function glass() {
-      return group('Glass',
-        slider('glass', 'Tint', '%'),
+      return group('Panels and glass',
+        slider('glass', 'Solid', '%'),
         slider('frost', 'Frost', '%'),
         slider('rim', 'Rim light', '%'));
     }
