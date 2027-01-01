@@ -68,7 +68,7 @@ function ip6Bytes(address) {
  * null when the port cannot be used: voice then works without it wherever
  * browsers can already reach each other.
  */
-export function startStun({ port, host = '0.0.0.0', log = console }) {
+export function startStun({ port, host = '0.0.0.0', log = console, allow = null }) {
   return new Promise((resolve) => {
     const socket = dgram.createSocket({ type: host.includes(':') ? 'udp6' : 'udp4', reuseAddr: false });
     const seen = new Map();
@@ -84,6 +84,7 @@ export function startStun({ port, host = '0.0.0.0', log = console }) {
       resolve(null);
     });
     socket.on('message', (message, from) => {
+      if (allow && !allow(from.address)) return; // not someone who may connect: no answer at all
       const count = (seen.get(from.address) ?? 0) + 1;
       if (count > PER_SECOND || seen.size > 20000) return;
       seen.set(from.address, count);

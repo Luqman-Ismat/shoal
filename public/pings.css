@@ -1,0 +1,279 @@
+/*
+  Pings: the wheel that opens on a shared screen, and the marks it leaves there.
+
+  This file is linked after style.css and holds every rule for pings, so nothing
+  about them needs to stay in style.css.
+
+  The wheel's shape, and how a mark lands and fades, follow lolPing
+  (github.com/darrenprx/lolPing, MIT): eight slices round a middle that picks
+  nothing, the picked slice lit in its ping's colour, a mark that pops in, sends
+  out three rings and fades at the end. The drawing here is Harmonize's own.
+
+  A ping is never told by colour alone: the wheel names the picked ping in its
+  middle, and every mark carries its name.
+*/
+
+:root {
+  /* One colour a ping: its slice, its rings, its glow and its name. */
+  --ping-danger: #ff4a60;
+  --ping-push: #3ddc84;
+  --ping-omw: #4c9dff;
+  --ping-allin: #f5b82e;
+  --ping-assist: #3ddc84;
+  --ping-needvision: #3ddc84;
+  --ping-missing: #f7cf2b;
+  --ping-enemyvision: #ff4a60;
+  /* Pings lie on someone's screen, whatever the look, so their ground is always dark. */
+  --ping-ink: rgb(8 10 12);
+  --ping-ground: rgb(8 10 12 / 0.88);
+  --ping-paper: #fff;
+}
+
+.ping[data-kind="danger"], .ping-slot[data-kind="danger"], .ping-wheel[data-kind="danger"] { --ping: var(--ping-danger); }
+.ping[data-kind="push"], .ping-slot[data-kind="push"], .ping-wheel[data-kind="push"] { --ping: var(--ping-push); }
+.ping[data-kind="omw"], .ping-slot[data-kind="omw"], .ping-wheel[data-kind="omw"] { --ping: var(--ping-omw); }
+.ping[data-kind="allin"], .ping-slot[data-kind="allin"], .ping-wheel[data-kind="allin"] { --ping: var(--ping-allin); }
+.ping[data-kind="assist"], .ping-slot[data-kind="assist"], .ping-wheel[data-kind="assist"] { --ping: var(--ping-assist); }
+.ping[data-kind="needvision"], .ping-slot[data-kind="needvision"], .ping-wheel[data-kind="needvision"] { --ping: var(--ping-needvision); }
+.ping[data-kind="missing"], .ping-slot[data-kind="missing"], .ping-wheel[data-kind="missing"] { --ping: var(--ping-missing); }
+.ping[data-kind="enemyvision"], .ping-slot[data-kind="enemyvision"], .ping-wheel[data-kind="enemyvision"] { --ping: var(--ping-enemyvision); }
+
+.tile.screen.pingable .tile-main { touch-action: none; }
+.ping-layer { position: absolute; pointer-events: none; }
+
+/* ------------------------------------------------------------- the wheel */
+
+/*
+  voice.js sets --k, the wheel's size (1 is full size; a small picture gets a
+  smaller wheel), and --slice, the picked slice counted from the top clockwise.
+  At full size the middle is 40px across each way, the slices end at 112px and
+  the picked slice glows out to 150px.
+*/
+.ping-wheel {
+  --k: 1;
+  --slice: 0;
+  --ping: var(--ping-paper);
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  font-family: var(--sans);
+  letter-spacing: 0;
+}
+.ping-wheel::before { content: none; }
+
+/* the ring of slices, with a thin line between each two */
+.ping-ring {
+  position: absolute;
+  left: calc(-112px * var(--k));
+  top: calc(-112px * var(--k));
+  width: calc(224px * var(--k));
+  height: calc(224px * var(--k));
+  border-radius: 50%;
+  background:
+    repeating-conic-gradient(from 22.15deg, rgb(255 255 255 / 0.2) 0deg 0.7deg, transparent 0.7deg 45deg),
+    radial-gradient(circle closest-side, rgb(8 10 12 / 0.92), rgb(8 10 12 / 0.8));
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.18), 0 8px 30px rgb(0 0 0 / 0.5);
+}
+
+/* the picked slice, lit in its ping's colour and glowing past the ring */
+.ping-hot {
+  position: absolute;
+  left: calc(-150px * var(--k));
+  top: calc(-150px * var(--k));
+  width: calc(300px * var(--k));
+  height: calc(300px * var(--k));
+  border-radius: 50%;
+  background: conic-gradient(from calc(var(--slice) * 45deg - 22.5deg), var(--ping) 0deg 45deg, transparent 45deg 360deg);
+  -webkit-mask-image: radial-gradient(circle closest-side, transparent 26.6%, #000 26.7%, #000 74.6%, transparent 100%);
+  mask-image: radial-gradient(circle closest-side, transparent 26.6%, #000 26.7%, #000 74.6%, transparent 100%);
+  opacity: 0;
+}
+.ping-wheel.picked .ping-hot { opacity: 0.5; }
+
+/* each ping's picture, on its slice */
+.ping-slot {
+  position: absolute;
+  width: calc(44px * var(--k));
+  height: calc(44px * var(--k));
+  margin: calc(-22px * var(--k)) 0 0 calc(-22px * var(--k));
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: color-mix(in srgb, var(--ping) 62%, var(--ping-paper));
+  opacity: 0.9;
+  transition: none;
+}
+.ping-slot svg { width: calc(26px * var(--k)); height: calc(26px * var(--k)); stroke-width: 2.2; }
+.ping-art { display: block; width: 36px; height: 36px; object-fit: contain; }
+.ping-slot .ping-art { width: calc(42px * var(--k)); height: calc(42px * var(--k)); filter: grayscale(0.65) brightness(1.08); }
+.ping-slot.on {
+  transform: scale(1.18);
+  border-color: transparent;
+  background: none;
+  color: var(--ping-paper);
+  opacity: 1;
+  filter: drop-shadow(0 0 5px var(--ping-ink));
+}
+.ping-slot.on .ping-art { filter: none; }
+
+/* the middle: it names the picked ping, and letting go here sends nothing */
+.ping-core {
+  position: absolute;
+  left: calc(-40px * var(--k));
+  top: calc(-40px * var(--k));
+  width: calc(80px * var(--k));
+  height: calc(80px * var(--k));
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  border: 2px solid color-mix(in srgb, var(--gold) 65%, var(--ping-paper));
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 32%, rgb(40 48 54), var(--ping-ink));
+}
+.ping-wheel.picked .ping-core { border-color: var(--ping); }
+.ping-name {
+  position: static;
+  transform: none;
+  max-width: calc(80px * var(--k) - 12px);
+  color: var(--ping-paper);
+  font-size: max(11px, calc(12px * var(--k)));
+  font-weight: 600;
+  line-height: 1.12;
+  text-align: center;
+}
+
+/* how far the pointer has been dragged, drawn from the middle of the wheel */
+.ping-knob {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border: 2px solid var(--ping-paper);
+  border-radius: 50%;
+  background: var(--ping-ink);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5);
+}
+
+/* the spot the ping will land on, seen when the wheel could not open right over it */
+.ping-spot {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border: 2px solid var(--ping-paper);
+  border-radius: 50%;
+  background: rgb(8 10 12 / 0.7);
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------- a mark */
+
+.ping {
+  --ping: var(--ping-danger);
+  position: absolute;
+  width: 0;
+  height: 0;
+  color: var(--ping);
+  font-family: var(--sans);
+  letter-spacing: 0;
+}
+/* a soft light on the spot */
+.ping-ground {
+  position: absolute;
+  left: -46px;
+  top: -46px;
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--ping) 50%, transparent), transparent);
+  opacity: 0.55;
+}
+/* the rings that spread from it; still, only the first shows */
+.ping > i {
+  position: absolute;
+  left: -34px;
+  top: -34px;
+  width: 68px;
+  height: 68px;
+  border: 3px solid var(--ping);
+  border-radius: 50%;
+  box-shadow: 0 0 12px var(--ping), inset 0 0 8px var(--ping);
+  opacity: 0;
+}
+.ping-badge {
+  position: absolute;
+  left: -24px;
+  top: -24px;
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border: 2px solid var(--ping);
+  border-radius: 50%;
+  background: var(--ping-ground);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--ping) 70%, transparent);
+}
+.ping-badge svg { width: 26px; height: 26px; stroke-width: 2.4; }
+/* a server's own picture stands by itself, larger, with the ping's glow round it */
+.ping.art .ping-badge {
+  left: -32px;
+  top: -32px;
+  width: 64px;
+  height: 64px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.ping.art .ping-art { width: 64px; height: 64px; filter: drop-shadow(0 0 8px var(--ping)); }
+/* its name and who sent it */
+.ping-text {
+  position: absolute;
+  left: 0;
+  top: 30px;
+  transform: translateX(-50%);
+  padding: 0.12rem 0.55rem;
+  border-radius: var(--r-pill);
+  background: var(--ping-ground);
+  color: var(--ping-paper);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.ping-text b { color: var(--ping); font-weight: 600; }
+.ping.art .ping-text { top: 38px; }
+.ping.low .ping-text { top: auto; bottom: 30px; }
+.ping.art.low .ping-text { top: auto; bottom: 38px; }
+
+/* ------------------------------------------------------------- movement */
+
+@media (prefers-reduced-motion: no-preference) {
+  .ping-wheel { animation: pingwheel-open 0.12s ease-out both; }
+  .ping-slot { transition: transform 0.1s var(--ease), opacity 0.1s, filter 0.1s; }
+  .ping-hot { transition: opacity 0.08s; }
+  .ping-core { transition: border-color 0.08s; }
+
+  .ping { animation: pingmark-life 3.2s linear forwards; }
+  .ping-ground { animation: pingmark-ground 3.2s ease-out forwards; }
+  .ping-badge { animation: pingmark-pop 0.28s cubic-bezier(0.2, 1.6, 0.4, 1) both, pingmark-bob 1.6s ease-in-out 0.3s infinite; }
+  .ping > i { animation: pingmark-ring 0.65s ease-out forwards; }
+  .ping > i + i { animation-delay: 0.22s; }
+  .ping > i + i + i { animation-delay: 1.4s; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ping-wheel, .ping, .ping-ground, .ping-badge, .ping > i { animation: none; }
+  .ping-slot, .ping-hot, .ping-core { transition: none; }
+  .ping > i:first-of-type { opacity: 0.7; }
+}
+@keyframes pingwheel-open { from { opacity: 0; transform: scale(0.85); } to { opacity: 1; transform: scale(1); } }
+@keyframes pingmark-pop { 0% { transform: scale(0.4); opacity: 0; } 60% { transform: scale(1.15); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
+@keyframes pingmark-bob { 0%, 100% { translate: 0 0; } 50% { translate: 0 -4px; } }
+@keyframes pingmark-ring { from { transform: scale(0.25); opacity: 0.95; } to { transform: scale(1.5); opacity: 0; } }
+@keyframes pingmark-ground { 0% { opacity: 0; } 10% { opacity: 0.7; } 85% { opacity: 0.5; } 100% { opacity: 0; } }
+@keyframes pingmark-life { 0%, 87% { opacity: 1; } 100% { opacity: 0; } }

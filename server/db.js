@@ -305,6 +305,63 @@ UPDATE spaces SET everyone_perms = everyone_perms | 393216 WHERE everyone_perms 
   `
 ALTER TABLE rooms ADD COLUMN answer_id INTEGER;
 `,
+  // 7: commands. A space connects MCP servers, and their tools are run from its rooms.
+  // A message that carries a command's answer says so in "via".
+  `
+CREATE TABLE connections (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  space_id    INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  url         TEXT NOT NULL,
+  secret      TEXT NOT NULL DEFAULT '',
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  era         TEXT NOT NULL DEFAULT '',
+  roles       TEXT NOT NULL DEFAULT '[]',
+  tools       TEXT NOT NULL DEFAULT '[]',
+  off         TEXT NOT NULL DEFAULT '[]',
+  checked_at  INTEGER NOT NULL DEFAULT 0,
+  created_by  INTEGER,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX connections_space ON connections(space_id);
+ALTER TABLE messages ADD COLUMN via TEXT;
+-- Everyone who could already take part may use commands (1048576).
+UPDATE spaces SET everyone_perms = everyone_perms | 1048576 WHERE everyone_perms & 2;
+`,
+  // 8: what a command is sent besides what is typed ("fills"), and timers that run a command and post its answer.
+  `
+ALTER TABLE connections ADD COLUMN fills TEXT NOT NULL DEFAULT '{}';
+CREATE TABLE timers (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  space_id       INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  connection_id  INTEGER NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+  room_id        INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  owner_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tool           TEXT NOT NULL,
+  args           TEXT NOT NULL DEFAULT '{}',
+  every_s        INTEGER NOT NULL,
+  next_at        INTEGER NOT NULL,
+  enabled        INTEGER NOT NULL DEFAULT 1,
+  only_changes   INTEGER NOT NULL DEFAULT 0,
+  last_hash      TEXT NOT NULL DEFAULT '',
+  last_at        INTEGER NOT NULL DEFAULT 0,
+  fails          INTEGER NOT NULL DEFAULT 0,
+  note           TEXT NOT NULL DEFAULT '',
+  created_at     INTEGER NOT NULL
+);
+CREATE INDEX timers_space ON timers(space_id);
+CREATE INDEX timers_due ON timers(enabled, next_at);
+-- Everyone who may use commands may run the ones a manager lets read the room (2097152).
+UPDATE spaces SET everyone_perms = everyone_perms | 2097152 WHERE everyone_perms & 1048576;
+`,
+  // 9: the command servers that are built in (the music player) are on in every space, unless a space switches one off.
+  `
+CREATE TABLE builtins_off (
+  space_id  INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  name      TEXT NOT NULL,
+  PRIMARY KEY (space_id, name)
+) WITHOUT ROWID;
+`,
 ];
 
 /**

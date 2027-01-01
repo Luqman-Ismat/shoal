@@ -54,6 +54,16 @@ function sentence(entry) {
     case 'emoji.create': return `added the emoji :${detail.emoji}:`;
     case 'emoji.update': return `renamed the emoji :${detail.was}: to :${detail.emoji}:`;
     case 'emoji.delete': return `removed the emoji :${detail.emoji}:`;
+    case 'connection.add': return `connected the server ${detail.name} (${detail.host}) for commands`;
+    case 'connection.update': return `changed the connected server ${detail.name}`;
+    case 'connection.remove': return `disconnected the server ${detail.name}`;
+    case 'builtin.switch': return detail.enabled ? `switched on ${detail.name}, which is built in` : `switched off ${detail.name}, which is built in`;
+    case 'connection.reads': return detail.tools?.length
+      ? `let these commands of ${detail.name} read the room they are run in: ${detail.tools.map((tool) => `/${tool}`).join(', ')}`
+      : `stopped the commands of ${detail.name} reading rooms`;
+    case 'timer.add': return `set a timer for /${detail.tool} of ${detail.server} in \u2248 ${detail.room}`;
+    case 'timer.update': return detail.enabled ? `changed or started the timer for /${detail.tool}` : `stopped the timer for /${detail.tool}`;
+    case 'timer.remove': return `removed the timer for /${detail.tool}`;
     case 'poll.close': return `closed a poll by ${name(target)} in ${room}`;
     default: return action;
   }

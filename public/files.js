@@ -1,15 +1,9 @@
 // Uploads and the way attached files are shown.
 
-import { h } from './dom.js';
+import { h, fill, icon } from './dom.js';
+import { fileUrl, fileSize, describeFile, inGallery } from './filetypes.js';
 
-export const fileUrl = (token) => `/api/files/${token}`;
-
-export function fileSize(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(bytes < 10 * 1024 ** 2 ? 1 : 0)} MB`;
-  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-}
+export { fileUrl, fileSize };
 
 /** The pixel size of a picture, so its place can be kept before it loads. */
 async function imageSize(file) {
@@ -51,9 +45,50 @@ export async function uploadFile(file) {
 const MAX_W = 420;
 const MAX_H = 320;
 
-/** One attached file: a picture, a player, or a link to download it. */
+// The file each attachment in the page stands for, so a picture can find the
+// other pictures of its message when it is opened.
+const shown = new WeakMap();
+
+/** Opens the viewer on a file. The viewer is only fetched the first time something is opened. */
+async function view(file, node, opener = null) {
+  const box = node.closest('.attachments');
+  const group = box && inGallery(file) ? [...box.children].map((el) => shown.get(el)).filter((other) => other && inGallery(other)) : [];
+  try {
+    const { openViewer } = await import('./viewer.js');
+    openViewer(file, { group: group.includes(file) ? group : [file], opener });
+  } catch {
+    // The viewer could not be fetched: the browser can still show or save the file itself.
+    window.open(fileUrl(file.token), '_blank', 'noopener');
+  }
+}
+
+/** The parts of a file card: what it is, its name and size, and the ways to get at it. */
+function cardParts(file, node, { note = null, open = true } = {}) {
+  const about = describeFile(file);
+  const url = fileUrl(file.token);
+  return [
+    h('span', { class: 'doc-icon' }, icon(about.icon)),
+    h('span', { class: 'doc-text' },
+      h('span', { class: 'file-name', title: file.name }, file.name),
+      h('span', { class: 'doc-meta' }, note ?? `${about.label} \u00b7 ${fileSize(file.size)}`)),
+    open && about.view && h('button', { class: 'btn doc-open', type: 'button', 'aria-label': `Open ${file.name}`, onclick: (event) => view(file, node, event.currentTarget) }, 'Open'),
+    h('a', { class: 'icon-btn doc-get', href: url, download: file.name, 'aria-label': `Download ${file.name}`, title: 'Download' }, icon('download')),
+  ];
+}
+
+/**
+ * When a browser cannot play a sound or a video, the player gives way to a plain
+ * card with the download. The node itself stays: the app keeps hold of it.
+ */
+function playerFailed(node, file, what) {
+  node.className = 'attachment file doc';
+  fill(node, cardParts(file, node, { note: `This ${what} cannot be played in this browser`, open: false }));
+}
+
+/** One attached file: a picture, a player, or a card with the ways to open and download it. */
 export function attachmentNode(file, { onLoad } = {}) {
   const url = fileUrl(file.token);
+  let node;
   if (file.kind === 'image') {
     const img = h('img', { src: url, alt: file.name, loading: 'lazy', onload: onLoad });
     if (file.width && file.height) {
@@ -62,19 +97,39 @@ export function attachmentNode(file, { onLoad } = {}) {
       img.width = Math.round(file.width * scale);
       img.height = Math.round(file.height * scale);
     }
-    return h('a', { class: 'attachment image', href: url, target: '_blank', rel: 'noopener', title: file.name }, img);
-  }
-  if (file.kind === 'video') {
-    return h('video', { class: 'attachment video', src: url, controls: true, preload: 'metadata', title: file.name, onloadedmetadata: onLoad });
-  }
-  if (file.kind === 'audio') {
-    return h('div', { class: 'attachment audio' },
+    // A plain click opens the picture here; with a modifier key the link opens it in a tab as before.
+    node = h('a', {
+      class: 'attachment image', href: url, target: '_blank', rel: 'noopener', title: file.name, 'aria-label': `Open picture ${file.name}`,
+      onclick: (event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        view(file, node, node);
+      },
+    }, img);
+  } else if (file.kind === 'video') {
+    node = h('div', { class: 'media-box' });
+    const video = h('video', {
+      class: 'attachment video', src: url, controls: true, preload: 'metadata', title: file.name, onloadedmetadata: onLoad,
+      onerror: () => playerFailed(node, file, 'video'),
+    });
+    fill(node, video, h('button', {
+      class: 'icon-btn media-open', type: 'button', 'aria-label': `Open video ${file.name} larger`, title: 'Open larger',
+      onclick: (event) => {
+        video.pause();
+        view(file, node, event.currentTarget);
+      },
+    }, icon('expand')));
+  } else if (file.kind === 'audio') {
+    node = h('div', { class: 'attachment audio' });
+    fill(node,
       h('span', { class: 'file-name' }, file.name),
-      h('audio', { src: url, controls: true, preload: 'none' }));
+      h('audio', { src: url, controls: true, preload: 'none', onerror: () => playerFailed(node, file, 'sound') }));
+  } else {
+    node = h('div', { class: 'attachment file doc' });
+    fill(node, cardParts(file, node));
   }
-  return h('a', { class: 'attachment file', href: url, download: file.name },
-    h('span', { class: 'file-name' }, file.name),
-    h('span', { class: 'file-size' }, fileSize(file.size)));
+  shown.set(node, file);
+  return node;
 }
 
 const PREVIEW_W = 360;

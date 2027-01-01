@@ -57,9 +57,9 @@ export function roomName(value) {
 }
 
 export function topic(value) {
-  if (typeof value !== 'string') throw bad('invalid_topic', 'Topic must be text.');
+  if (typeof value !== 'string') throw bad('invalid_topic', "A room's description must be text.");
   const cleaned = value.normalize('NFC').replace(NAME_JUNK, '').replace(/\s+/g, ' ').trim();
-  if (cleaned.length > 200) throw bad('invalid_topic', 'Topics can be at most 200 characters.');
+  if (cleaned.length > 200) throw bad('invalid_topic', 'A room\'s description can be at most 200 characters.');
   return cleaned;
 }
 

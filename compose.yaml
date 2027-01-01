@@ -1,0 +1,39 @@
+# Harmonize with Docker Compose.
+#
+#   docker compose up -d        start it (builds the image the first time)
+#   docker compose logs -f      see what it says
+#   docker compose down         stop it; the data stays in the volume
+#
+# docs/HOSTING.md has the whole story.
+
+services:
+  harmonize:
+    build: .
+    restart: unless-stopped
+    ports:
+      # Who can reach it is decided here. As written: this machine only.
+      # For your local network, publish on this machine's own address there instead,
+      # for example "192.168.1.20:4517:4517", or on every address with "4517:4517".
+      - "127.0.0.1:4517:4517"
+      # Calls between people on different networks need the STUN port too.
+      # Uncomment it, and set STUN_PORT to 3478 below.
+      # - "3478:3478/udp"
+    environment:
+      # Set to closed once your people have accounts.
+      REGISTRATION: open
+      # Off while only this machine can connect. See the ports above.
+      STUN_PORT: "off"
+      # HTTPS without a proxy: put fullchain.pem and privkey.pem in ./certs,
+      # then uncomment these two lines and the ./certs volume below.
+      # TLS_CERT: /certs/fullchain.pem
+      # TLS_KEY: /certs/privkey.pem
+      # Behind a reverse proxy that speaks HTTPS, use these two instead.
+      # TRUST_PROXY: "1"
+      # SECURE_COOKIES: "1"
+    volumes:
+      # The database, uploads and your own ping pictures and sounds. Back this up.
+      - harmonize-data:/data
+      # - ./certs:/certs:ro
+
+volumes:
+  harmonize-data:

@@ -398,12 +398,14 @@ describe('upgrades', () => {
       for (let pass = 0; pass < 2; pass += 1) { // the second open must change nothing
         const db = openDb(file);
         assert.equal(db.get('PRAGMA user_version').user_version, latest);
-        assert.equal(db.get('SELECT everyone_perms FROM spaces').everyone_perms, 63 | 393216, 'old spaces gain voice');
+        assert.equal(db.get('SELECT everyone_perms FROM spaces').everyone_perms, 63 | 393216 | 1048576 | 2097152, 'old spaces gain voice and commands');
         assert.deepEqual({ ...db.get('SELECT parent_id, category_id, closed FROM rooms') }, { parent_id: null, category_id: null, closed: 0 });
         assert.deepEqual({ ...db.get('SELECT body, reply_to, pinned_at, mentions_all FROM messages') }, { body: 'from before', reply_to: null, pinned_at: null, mentions_all: 0 });
         assert.deepEqual({ ...db.get('SELECT display_name, status, bio, avatar FROM users') }, { display_name: 'Old Hand', status: 'online', bio: '', avatar: null });
         assert.equal(db.get('SELECT slow_seconds FROM rooms').slow_seconds, 0);
         assert.equal(db.get('SELECT no_previews FROM messages').no_previews, 0);
+        assert.equal(db.get('SELECT via FROM messages').via, null);
+        assert.equal(db.get('SELECT COUNT(*) AS n FROM connections').n, 0);
         assert.deepEqual([db.get('SELECT COUNT(*) AS n FROM emoji').n, db.get('SELECT COUNT(*) AS n FROM polls').n, db.get('SELECT COUNT(*) AS n FROM previews').n], [0, 0, 0]);
         db.close();
       }

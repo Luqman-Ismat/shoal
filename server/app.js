@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +19,10 @@ import { createEmoji } from './emoji.js';
 import { createPolls } from './polls.js';
 import { createPreviews } from './previews.js';
 import { createVoice } from './voice.js';
+import { registerCommands } from './commands.js';
+import { createMusic } from './music.js';
 import { startStun } from './stun.js';
+import { parseAllowFrom, allows, addressText } from './network.js';
 import { createAccess, P, ALL, DM_PERMS, ROOM_BITS, DEFAULT_EVERYONE, has } from './access.js';
 import * as v from './validate.js';
 
@@ -55,7 +59,7 @@ const ROOM_COLS = `id, space_id AS spaceId, name, topic, kind, position, slow_se
 
 const MESSAGE_SELECT = `
   SELECT m.id, m.room_id AS roomId, m.body, m.created_at AS createdAt, m.edited_at AS editedAt,
-         m.reply_to AS replyTo, m.pinned_at AS pinnedAt, m.mentions_all AS mentionsAll,
+         m.reply_to AS replyTo, m.pinned_at AS pinnedAt, m.mentions_all AS mentionsAll, m.via,
          u.id AS authorId, u.username, u.display_name AS displayName, u.avatar, u.accent
   FROM messages m JOIN users u ON u.id = m.author_id`;
 
@@ -96,6 +100,9 @@ const MENTION = /(?<![\p{L}\p{N}_.@/])@([a-z0-9_.]{2,32})/giu;
  *   publicDir      folder with the web client
  *   secureCookies  add the Secure flag to the session cookie (use behind HTTPS)
  *   trustProxy     read the client address and host from X-Forwarded-* headers
+ *   allowFrom      who may connect: 'local', 'lan', 'tailnet', 'any' (default), or a comma list of those and of
+ *                  address ranges. Everyone else gets a plain 403 before any route runs. See network.js.
+ *   tls            { cert, key } in PEM form: the server speaks HTTPS itself, and session cookies are HTTPS-only
  *   registration   'open' (default) or 'closed'
  *   filesDir       folder for uploaded files (default: "files" beside the database)
  *   maxUploadBytes largest file anyone may upload (default 100 MB)
@@ -103,19 +110,25 @@ const MENTION = /(?<![\p{L}\p{N}_.@/])@([a-z0-9_.]{2,32})/giu;
  *   maxEmoji       how many custom emoji one space may have (default 500)
  *   linkPreviews   set false to never fetch the pages that messages link to
  *   previewsUnsafeLocal  lets link previews reach servers on this machine. For tests only.
- *   maxVoice       how many people one voice room holds (default 12)
+ *   maxVoice       how many people the call in one room holds (default 12)
  *   stunPort       UDP port for the built in STUN server; null (default) leaves it off
  *   stunHost       address the STUN server listens on (default 0.0.0.0)
  *   iceServers     extra STUN or TURN servers handed to browsers: [{ urls, username, credential }]
  *   iceRelayOnly   browsers connect only through a TURN server, so people in a call never learn each other's address
  *   pingsDir       folder with this server's own ping pictures (default: "pings" beside the database)
+ *   mcp            set false to turn commands from connected MCP servers off
+ *   mcpAllowLocal  lets spaces connect MCP servers on this machine and its network, over http too
+ *   mcpTimeoutMs   how long one command may take (default 20 seconds)
+ *   mcpTickMs      how often timers are looked at (default 15 seconds; 0 leaves them to runTimers)
  */
 export function createApp(options = {}) {
   const config = {
     dbPath: options.dbPath ?? ':memory:',
     publicDir: options.publicDir ?? path.join(HERE, '..', 'public'),
-    secureCookies: options.secureCookies ?? false,
+    secureCookies: options.secureCookies ?? Boolean(options.tls),
     trustProxy: options.trustProxy ?? false,
+    allowFrom: parseAllowFrom(options.allowFrom), // throws on a list it cannot read
+    tls: options.tls ?? null,
     registration: options.registration ?? 'open',
     rateLimit: options.rateLimit ?? true,
     maxUploadBytes: options.maxUploadBytes ?? 100 * 1024 * 1024,
@@ -128,6 +141,10 @@ export function createApp(options = {}) {
     stunHost: options.stunHost ?? '0.0.0.0',
     iceServers: options.iceServers ?? [],
     iceRelayOnly: options.iceRelayOnly ?? false,
+    mcp: options.mcp ?? true,
+    mcpAllowLocal: options.mcpAllowLocal ?? false,
+    mcpTimeoutMs: options.mcpTimeoutMs ?? 20_000,
+    mcpTickMs: options.mcpTickMs ?? 15_000,
     log: options.log ?? console,
   };
 
@@ -141,6 +158,7 @@ export function createApp(options = {}) {
 
   const db = openDb(config.dbPath);
   let voice = null; // set once the routes it leans on exist
+  let music = null; // the player of each room; set with the feature modules, further down
   let stun = null;
   const files = createFiles({ dir: filesDir, db, maxBytes: config.maxUploadBytes });
   const hub = new Hub();
@@ -166,6 +184,22 @@ export function createApp(options = {}) {
     }
     return req.socket.remoteAddress ?? 'unknown';
   }
+
+  // Who may connect at all. The address judged is the one the rest of the server goes by:
+  // the forwarded one behind a trusted proxy, the connection's own otherwise.
+  const refusedOnce = new Set();
+  function mayConnect(req) {
+    if (config.allowFrom.any) return true;
+    const address = clientIp(req);
+    if (allows(config.allowFrom, address)) return true;
+    const shown = addressText(address) ?? 'an address that could not be read';
+    if (refusedOnce.size < 50 && !refusedOnce.has(shown)) {
+      refusedOnce.add(shown);
+      config.log.info?.(`Refused a connection from ${shown}: ALLOW_FROM=${config.allowFrom.text} does not include it.`);
+    }
+    return false;
+  }
+  const REFUSED = 'This server does not accept connections from your address.\n';
 
   /** Browsers send Origin on every state-changing request; it must be this site. */
   function originAllowed(req) {
@@ -269,7 +303,7 @@ export function createApp(options = {}) {
   }
 
   function messageAccess(userId, messageId) {
-    const message = db.get('SELECT id, room_id AS roomId, author_id AS authorId, pinned_at AS pinnedAt FROM messages WHERE id = ?', messageId);
+    const message = db.get('SELECT id, room_id AS roomId, author_id AS authorId, pinned_at AS pinnedAt, via FROM messages WHERE id = ?', messageId);
     if (!message) throw new HttpError(404, 'not_found', 'Message not found.');
     try {
       return { message, ...roomAccess(userId, message.roomId) };
@@ -374,6 +408,17 @@ export function createApp(options = {}) {
     return byMessage;
   }
 
+  /** Where a message's text came from, when it is a command's answer and not its author's own words. */
+  function viaOf(text) {
+    if (!text) return null;
+    try {
+      const { server, tool, args, error, read, timer } = JSON.parse(text);
+      return { server: String(server), tool: String(tool), args: String(args ?? ''), error: error === true, read: read === true, timer: timer === true };
+    } catch {
+      return null;
+    }
+  }
+
   function shapeMessages(rows) {
     const messageIds = rows.map((row) => row.id);
     const reactions = reactionsFor(messageIds);
@@ -430,6 +475,7 @@ export function createApp(options = {}) {
       emoji: shown.get(row.id) ?? {},
       poll: asked.get(row.id) ?? null,
       previews: linked.get(row.id) ?? [],
+      via: viaOf(row.via),
     }));
   }
 
@@ -595,7 +641,12 @@ export function createApp(options = {}) {
     JOIN users u ON u.id = theirs.user_id
     WHERE mine.user_id = ?`;
 
-  const shapeDm = (row) => ({ roomId: row.roomId, unread: row.unread, user: person(row) });
+  // The last thing said goes with a conversation, so a list of them can say what each is about.
+  const lastSaid = (roomId) => {
+    const row = db.get('SELECT body, author_id AS authorId, created_at AS at FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT 1', roomId);
+    return row ? { body: row.body.slice(0, 160), authorId: row.authorId, at: row.at } : null;
+  };
+  const shapeDm = (row) => ({ roomId: row.roomId, unread: row.unread, user: person(row), last: lastSaid(row.roomId) });
 
   const dmView = (userId, roomId) =>
     shapeDm(db.get(`${DM_SELECT} AND r.id = ?`, userId, userId, userId, roomId));
@@ -706,7 +757,7 @@ export function createApp(options = {}) {
       dms: listDms(userId),
       limits: {
         uploadBytes: config.maxUploadBytes, filesPerMessage: LIMITS.filesPerMessage, messageLength: MESSAGE_LENGTH,
-        emojiBytes: LIMITS.emojiBytes, emojiPerSpace: config.maxEmoji, voicePeople: config.maxVoice,
+        emojiBytes: LIMITS.emojiBytes, emojiPerSpace: config.maxEmoji, voicePeople: config.maxVoice, commands: config.mcp,
       },
       // Who is in each voice room, and what browsers need to reach each other.
       voice: voice.snapshot(userId),
@@ -801,6 +852,7 @@ export function createApp(options = {}) {
     const spaceId = v.id(ctx.params.id);
     requireRank(requireMember(ctx.user.id, spaceId), 'owner');
     const audience = spaceMemberIds(spaceId);
+    music.closeSpace(spaceId);
     db.run('DELETE FROM spaces WHERE id = ?', spaceId); // rooms, messages, members and invites cascade
     hub.send(audience, { type: 'space.delete', spaceId });
     return { ok: true };
@@ -989,6 +1041,7 @@ export function createApp(options = {}) {
       throw new HttpError(409, 'last_room', 'A space needs at least one room.');
     }
     voice.closeRoom(room.id);
+    music.closeRoom(room.id);
     db.run("DELETE FROM notify WHERE scope = 'room' AND target_id IN (SELECT id FROM rooms WHERE id = ? OR parent_id = ?)", room.id, room.id);
     db.run('DELETE FROM rooms WHERE id = ?', room.id); // its threads go with it; files lose their message and are swept later
     audit(room.spaceId, ctx.user.id, 'room.delete', null, { room: room.name });
@@ -1076,6 +1129,8 @@ export function createApp(options = {}) {
     const access = messageAccess(ctx.user.id, v.id(ctx.params.id));
     const { message, room, perms } = access;
     if (message.authorId !== ctx.user.id) throw new HttpError(403, 'forbidden', 'You can only edit your own messages.');
+    // It is marked as what a command said, so it has to stay what the command said.
+    if (message.via) throw new HttpError(403, 'not_editable', 'The answer of a command cannot be edited. Delete it and run the command again.');
     requireVoice(access);
     limit(`message:${ctx.user.id}`, 15, 10_000);
     const body = await ctx.json(16 * 1024 * 4);
@@ -1333,7 +1388,7 @@ export function createApp(options = {}) {
 
   const kit = {
     db, hub, route, v, HttpError, P, ALL, ROOM_BITS, has, acl, allow, limit, hooks, files, LIMITS, USER_COLS, NEVER, MESSAGE_SELECT,
-    config, ROOM_COLS, unusedFile,
+    config, ROOM_COLS, unusedFile, MESSAGE_LENGTH,
     requireMember, requireVoice, spaceAccess, roomAccess, messageAccess, spaceMemberIds, roomAudience, memberView, removeMember,
     audit, person, loadMessage, shapeMessages, listThreads, visibleRoomIds, roomContext, roomEvent, marks, ids,
   };
@@ -1341,6 +1396,10 @@ export function createApp(options = {}) {
   registerRoles(kit);
   registerThreads(kit);
   registerInbox(kit);
+  // Every room has a music player, and the commands system offers it as a server that is built in.
+  music = createMusic(kit, { inVoice: (roomId) => voice.count(roomId) });
+  kit.builtIns = [music.server];
+  const commands = registerCommands(kit);
   customEmoji.routes(kit);
   polls.routes(kit);
   previews.routes(kit);
@@ -1390,7 +1449,12 @@ export function createApp(options = {}) {
     }
   }
 
-  const server = http.createServer((req, res) => {
+  const onRequest = (req, res) => {
+    if (!mayConnect(req)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': Buffer.byteLength(REFUSED), Connection: 'close' });
+      res.end(REFUSED);
+      return;
+    }
     for (const [header, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(header, value);
     let url;
     try {
@@ -1402,7 +1466,8 @@ export function createApp(options = {}) {
     }
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) handleApi(req, res, url);
     else serveStatic(req, res, config.publicDir, url.pathname);
-  });
+  };
+  const server = config.tls ? https.createServer({ cert: config.tls.cert, key: config.tls.key }, onRequest) : http.createServer(onRequest);
 
   // --------------------------------------------------------------- realtime
 
@@ -1415,6 +1480,7 @@ export function createApp(options = {}) {
 
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => socket.destroy());
+    if (!mayConnect(req)) return refuseUpgrade(socket, 403);
     let pathname;
     try {
       pathname = new URL(req.url, 'http://harmonize.invalid').pathname;
@@ -1509,7 +1575,7 @@ export function createApp(options = {}) {
   // Answers "what address do you see me at?" so browsers on different networks can find a way to each other.
   const ready = config.stunPort === null
     ? Promise.resolve()
-    : startStun({ port: config.stunPort, host: config.stunHost, log: config.log }).then((started) => {
+    : startStun({ port: config.stunPort, host: config.stunHost, log: config.log, allow: (address) => allows(config.allowFrom, address) }).then((started) => {
       if (closed) started?.close();
       else stun = started;
     });
@@ -1522,6 +1588,8 @@ export function createApp(options = {}) {
     clearInterval(sweeper);
     previews.stop();
     voice.stop();
+    music.stop();
+    commands.stop();
     stun?.close();
     limiter.close();
     for (const ws of [...hub.all()]) ws.terminate();
@@ -1538,5 +1606,5 @@ export function createApp(options = {}) {
     });
   }
 
-  return { server, close, ready, sweepFiles: (olderThanMs) => files.sweep(olderThanMs) };
+  return { server, close, ready, sweepFiles: (olderThanMs) => files.sweep(olderThanMs), runTimers: (now) => commands.tick(now), sweepMusic: (now) => music.sweep(now) };
 }

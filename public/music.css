@@ -1,0 +1,84 @@
+/* Music in a room. The row stands in the room's voice strip, under the people: cells ruled by
+   hairlines, like the score above it. What plays is said in words; colour only repeats it. */
+
+.music-row { flex: 1 0 100%; min-width: 0; display: flex; flex-wrap: wrap; gap: 1px; padding: 1px; }
+.music-row > * {
+  flex: none;
+  min-width: 0;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0 0.7rem;
+  border: 0;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--bg) 62%, transparent);
+  box-shadow: 0 0 0 1px var(--hair);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* what plays: a mark, the label, the state as a word, the name, and who added it */
+.music-now { position: relative; flex: 1 1 15rem; padding-left: 0.6rem; }
+.music-now::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 2px; background: transparent; }
+.music-row.playing .music-now::before { background: var(--action); }
+.music-row.paused .music-now::before { background: var(--gold); }
+.music-now > svg { flex: none; width: 15px; height: 15px; color: var(--dim); }
+.music-now .label { flex: none; }
+.music-state { flex: none; font: 500 11px/1.4 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--action); }
+.music-row.paused .music-state { color: var(--gold); }
+.music-title { flex: 0 1 auto; min-width: 3rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.music-by { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-weight: 400; }
+.music-hint { color: var(--dim); font-weight: 400; white-space: nowrap; }
+
+/* a control is a cell with a word on it */
+.music-btn { color: var(--text); white-space: nowrap; }
+.music-btn > svg { flex: none; width: 15px; height: 15px; }
+.music-btn:hover { background: color-mix(in srgb, var(--text) 7%, var(--bg)); }
+.music-btn:active { background: var(--press); }
+.music-btn:focus-visible { outline-offset: -2px; border-radius: 0; }
+.music-btn[aria-pressed="true"] { color: var(--gold); }
+
+.music-vol { cursor: default; }
+.music-vol > span { font-size: 11px; }
+.music-vol input[type="range"] { width: 6.5rem; min-width: 4rem; }
+
+/* the queue, in its dialog: the name of each part as a diamond, a spaced label and a hairline */
+.music-part {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 20px;
+  margin: 1.1rem 0 0.5rem;
+  font: 500 11px/1.4 var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.music-part::before { content: ""; flex: none; width: 5px; height: 5px; background: var(--action); transform: rotate(45deg); }
+.music-part::after { content: ""; flex: 1; height: 1px; background: var(--hair); }
+
+.music-list { display: grid; gap: 1px; margin: 0; padding: 1px; list-style: none; }
+.music-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.8rem;
+  min-height: 44px;
+  padding: 0.45rem 0.7rem;
+  box-shadow: 0 0 0 1px var(--hair);
+}
+.music-what { flex: 1 1 12rem; min-width: 0; display: grid; line-height: 1.3; }
+.music-what strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.music-what span { font-size: 13px; }
+ol.music-list { counter-reset: place; }
+ol.music-list > li { counter-increment: place; }
+ol.music-list > li::before { content: counter(place); flex: none; min-width: 1.2rem; font: 500 11px/1.4 var(--mono); color: var(--dim); }
+
+@media (max-width: 760px) {
+  .music-now { flex-basis: 100%; }
+  .music-row > .music-btn { flex: 1 1 auto; justify-content: center; }
+  .music-vol { flex: 1 1 100%; }
+  .music-vol input[type="range"] { flex: 1; width: auto; }
+}

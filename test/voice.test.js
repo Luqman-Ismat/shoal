@@ -108,7 +108,7 @@ describe('voice rooms', () => {
     assert.equal(c.events.filter((e) => e.type === 'voice.signal').length, 0);
   });
 
-  test('one place at a time, a room that is full, and rooms that are not for voice', async () => {
+  test('one place at a time, a room that is full, and every room can hold a call', async () => {
     const owner = await signUp(server);
     const others = await Promise.all([signUp(server), signUp(server), signUp(server)]);
     const space = await makeSpace(owner, others);
@@ -117,7 +117,19 @@ describe('voice rooms', () => {
     const a = await owner.connect();
     const second = await owner.connect();
 
-    assert.equal((await join(a, space.rooms[0].id)).code, 'not_found', 'a text room has no voice');
+    // any room is a place to talk, whatever kind it was made as; a topic is not, and talks in its room
+    const plain = space.rooms[0];
+    assert.equal((await join(a, plain.id)).type, 'voice.joined', 'a room made for text holds a call too');
+    assert.deepEqual(Object.keys((await owner.get('/me')).body.voice), [String(plain.id)]);
+    const first = (await owner.post(`/rooms/${plain.id}/messages`, { body: 'which tide table?' })).body.message;
+    const topic = (await owner.post(`/messages/${first.id}/thread`, { name: 'Tide table' })).body.thread;
+    assert.equal((await join(a, topic.id)).code, 'not_found', 'a topic has no call of its own');
+    // taking Talk away in one room makes that room text only
+    await owner.put(`/rooms/${plain.id}/overrides`, { overrides: [{ roleId: 0, deny: P.CONNECT }] });
+    const guest = await others[0].connect();
+    assert.equal((await join(guest, plain.id)).code, 'forbidden');
+    guest.close();
+    await owner.put(`/rooms/${plain.id}/overrides`, { overrides: [] });
     assert.equal((await join(a, 999999)).code, 'not_found');
     assert.equal((await join(a, 'deck')).code, 'not_found');
 
@@ -279,7 +291,7 @@ describe('voice rooms', () => {
     const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40, 7)]);
     fs.writeFileSync(path.join(dir, 'danger.png'), png);
     fs.writeFileSync(path.join(dir, 'omw.png'), '<svg onload="alert(1)">'); // a picture in name only
-    fs.writeFileSync(path.join(dir, 'laugh.png'), png); // not one of the four pings
+    fs.writeFileSync(path.join(dir, 'laugh.png'), png); // not one of the pings
     const own = await startServer({ pingsDir: dir });
     try {
       const person = await signUp(own);

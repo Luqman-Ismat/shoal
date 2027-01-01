@@ -2,13 +2,14 @@
 // The look itself (what is allowed, how it is applied) lives in theme.js.
 
 import { h, fill } from './dom.js';
+import { backdropControls } from './backdrop.js';
 
 const Look = window.HarmonizeLook;
 
 const LABELS = {
-  tone: { auto: 'Auto', light: 'Light', dark: 'Dark' },
+  tone: { dark: 'Dark', light: 'Frost', auto: 'Follow system' },
   density: { compact: 'Compact', cozy: 'Cozy', roomy: 'Roomy' },
-  avatar: { cut: 'Cut corner', round: 'Rounded', circle: 'Circle' },
+  avatar: { circle: 'Circle', round: 'Rounded', cut: 'Cut corner' },
   motion: { system: 'Follow system', reduced: 'Reduced' },
   display: { shoulders: 'Big Shoulders', sans: 'IBM Plex Sans', serif: 'Serif', mono: 'IBM Plex Mono', system: 'System' },
   text: { plex: 'IBM Plex Sans', system: 'System', serif: 'Serif', mono: 'IBM Plex Mono' },
@@ -30,8 +31,11 @@ export function openLookEditor({ openDialog, toast, onChange }) {
   const set = (key, value) => commit({ ...look, [key]: value });
 
   openDialog('Look', (body) => {
-    const render = () => fill(body, presets(), tone(), colours(), glass(), shape(), backdrop(), type(), motion(), custom(), share());
+    const render = () => fill(body, presets(), tone(), background, colours(), shape(), type(), motion(), custom(), share());
 
+    // what is behind the page, and the crosshair above it: built once, so a redraw keeps its state
+    const background = backdropControls();
+    background.classList.add('group');
     const group = (title, ...children) => h('section', { class: 'group' }, h('h3', null, title), children);
 
     /** A few named choices, one of which is pressed. */
@@ -114,29 +118,15 @@ export function openLookEditor({ openDialog, toast, onChange }) {
         colour('Accent', () => look.accent, (value) => set('accent', value), base.accent),
         colour('Attention', () => look.attention, (value) => set('attention', value), base.attention),
         colour('Danger', () => look.danger, (value) => set('danger', value), base.danger),
-        colour(`Page, ${toneNow}`, ...perTone('ground'), base.bg),
-        colour(`Text, ${toneNow}`, ...perTone('ink'), base.text),
+        colour(`Page, ${LABELS.tone[toneNow].toLowerCase()}`, ...perTone('ground'), base.bg),
+        colour(`Text, ${LABELS.tone[toneNow].toLowerCase()}`, ...perTone('ink'), base.text),
         h('p', { class: 'note' }, 'Page and text are set for each tone. A colour that would be hard to read on your page is shown lighter or darker.'));
-    }
-
-    function glass() {
-      return group('Panels and glass',
-        slider('glass', 'Solid', '%'),
-        slider('frost', 'Frost', '%'),
-        slider('rim', 'Rim light', '%'));
     }
 
     function shape() {
       return group('Shape',
         slider('round', 'Corners', '%'),
         segmented('avatar'));
-    }
-
-    function backdrop() {
-      return group('Backdrop',
-        slider('field', 'Glow', '%'),
-        h('label', { class: 'line' }, 'Drafting grid',
-          h('input', { type: 'checkbox', checked: look.grid, onchange: (event) => set('grid', event.target.checked) })));
     }
 
     function type() {

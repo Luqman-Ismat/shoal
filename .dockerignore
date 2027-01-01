@@ -1,0 +1,10 @@
+# Nothing personal goes into an image: no data, no history, no local modules.
+.git
+node_modules
+data
+test
+docs
+*.db
+*.db-wal
+*.db-shm
+.DS_Store

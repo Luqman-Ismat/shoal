@@ -1,18 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Harmonize">
 <title>Harmonize</title>
-<defs>
-<clipPath id="hi-a"><path d="M12 15A7 7 0 0 1 26 15V20.5A4.5 4.5 0 0 0 30.5 25H33.5A18.5 18.5 0 0 1 52 43.5V49A7 7 0 0 1 38 49V43.5A4.5 4.5 0 0 0 33.5 39H30.5A18.5 18.5 0 0 1 12 20.5Z"/></clipPath>
-<clipPath id="hi-b"><path d="M52 15A7 7 0 0 0 38 15V20.5A4.5 4.5 0 0 1 33.5 25H30.5A18.5 18.5 0 0 0 12 43.5V49A7 7 0 0 0 26 49V43.5A4.5 4.5 0 0 1 30.5 39H33.5A18.5 18.5 0 0 0 52 20.5Z"/></clipPath>
-<clipPath id="hi-t"><rect width="64" height="64" rx="14.3"/></clipPath>
-<linearGradient id="hi-tile" gradientUnits="userSpaceOnUse" x1="8" y1="0" x2="56" y2="64"><stop offset="0" stop-color="#1d3a2e"/><stop offset="1" stop-color="#0a120e"/></linearGradient>
-<linearGradient id="hi-green" gradientUnits="userSpaceOnUse" x1="14" y1="10" x2="50" y2="54"><stop offset="0" stop-color="#2cc997"/><stop offset="1" stop-color="#109066"/></linearGradient>
-<linearGradient id="hi-gold" gradientUnits="userSpaceOnUse" x1="50" y1="10" x2="14" y2="54"><stop offset="0" stop-color="#efc063"/><stop offset="1" stop-color="#cb9336"/></linearGradient>
-<linearGradient id="hi-rim" gradientUnits="userSpaceOnUse" x1="10" y1="4" x2="54" y2="60"><stop offset="0" stop-color="#fff" stop-opacity="0.85"/><stop offset="0.45" stop-color="#fff" stop-opacity="0.12"/><stop offset="1" stop-color="#fff" stop-opacity="0.4"/></linearGradient>
-</defs>
-<rect width="64" height="64" rx="14.3" fill="url(#hi-tile)"/>
-<rect width="64" height="64" rx="14.3" fill="none" stroke="url(#hi-rim)" stroke-width="1.6" opacity=".7" clip-path="url(#hi-t)"/>
-<path d="M52 15A7 7 0 0 0 38 15V20.5A4.5 4.5 0 0 1 33.5 25H30.5A18.5 18.5 0 0 0 12 43.5V49A7 7 0 0 0 26 49V43.5A4.5 4.5 0 0 1 30.5 39H33.5A18.5 18.5 0 0 0 52 20.5Z" fill="url(#hi-gold)"/>
-<path d="M52 15A7 7 0 0 0 38 15V20.5A4.5 4.5 0 0 1 33.5 25H30.5A18.5 18.5 0 0 0 12 43.5V49A7 7 0 0 0 26 49V43.5A4.5 4.5 0 0 1 30.5 39H33.5A18.5 18.5 0 0 0 52 20.5Z" fill="none" stroke="url(#hi-rim)" stroke-width="1.4" clip-path="url(#hi-b)"/>
-<path d="M12 15A7 7 0 0 1 26 15V20.5A4.5 4.5 0 0 0 30.5 25H33.5A18.5 18.5 0 0 1 52 43.5V49A7 7 0 0 1 38 49V43.5A4.5 4.5 0 0 0 33.5 39H30.5A18.5 18.5 0 0 1 12 20.5Z" fill="url(#hi-green)"/>
-<g clip-path="url(#hi-a)"><path d="M52 15A7 7 0 0 0 38 15V20.5A4.5 4.5 0 0 1 33.5 25H30.5A18.5 18.5 0 0 0 12 43.5V49A7 7 0 0 0 26 49V43.5A4.5 4.5 0 0 1 30.5 39H33.5A18.5 18.5 0 0 0 52 20.5Z" fill="#f1e9b4"/><path d="M12 15A7 7 0 0 1 26 15V20.5A4.5 4.5 0 0 0 30.5 25H33.5A18.5 18.5 0 0 1 52 43.5V49A7 7 0 0 1 38 49V43.5A4.5 4.5 0 0 0 33.5 39H30.5A18.5 18.5 0 0 1 12 20.5Z" fill="none" stroke="url(#hi-rim)" stroke-width="1.4"/></g>
+<rect width="64" height="64" rx="12" fill="#080c0a"/>
+<rect x=".5" y=".5" width="63" height="63" rx="11.5" fill="none" stroke="#374c30"/>
+<path fill="#12a574" fill-rule="evenodd" d="M11 6L24 6L24 25.5L45 25.5L53 33.5L53 58L40 58L40 38.5L19 38.5L11 30.5Z"/>
+<path fill="#b2bc4f" d="M40 6L53 6L53 29.26L46.24 22.5L40 22.5ZM24 58L11 58L11 34.74L17.76 41.5L24 41.5Z"/>
 </svg>

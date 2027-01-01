@@ -7,7 +7,7 @@ export function openSwitcher(ctx) {
   const { state, openDialog, waiting, hashFor, navigate, openSearch, openPersonById, roomHref, beside = false } = ctx;
 
   const places = () => {
-    const list = [{ label: 'Catch up', where: 'What is new since you were last here', glyph: () => icon('inbox'), go: () => navigate('#/'), due: 0 }];
+    const list = [{ label: 'Catch up', where: 'What is new since you were last here', glyph: () => icon('home'), go: () => navigate('#/'), due: 0 }];
     for (const space of state.spaces.values()) {
       for (const room of space.rooms) {
         const due = waiting(room);
@@ -16,7 +16,7 @@ export function openSwitcher(ctx) {
       for (const thread of space.threads) {
         if (thread.closed) continue;
         const due = waiting(thread);
-        list.push({ label: thread.name, where: `Topic in ${space.name}`, glyph: () => icon('thread'), go: () => navigate(hashFor(thread.id)), due: due.unread + due.calls * 1000 });
+        list.push({ label: thread.name, where: `Thread in ${space.name}`, glyph: () => icon('thread'), go: () => navigate(hashFor(thread.id)), due: due.unread + due.calls * 1000 });
       }
     }
     for (const dm of state.dms.values()) {
@@ -31,7 +31,7 @@ export function openSwitcher(ctx) {
   };
 
   openDialog(beside ? 'Open beside' : 'Go to', (body, close) => {
-    const input = h('input', { type: 'search', placeholder: beside ? 'A room, a topic or a conversation to open beside' : 'A room, a topic, a person, or words to search for', 'aria-label': 'Go to', autocomplete: 'off', spellcheck: 'false' });
+    const input = h('input', { type: 'search', placeholder: beside ? 'A room, a thread or a conversation to open beside' : 'A room, a thread, a person, or words to search for', 'aria-label': 'Go to', autocomplete: 'off', spellcheck: 'false' });
     const results = h('div', { class: 'switch-list', role: 'listbox', 'aria-label': 'Places' });
     const all = places();
     let shown = [];

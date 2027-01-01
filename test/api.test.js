@@ -361,6 +361,7 @@ describe('direct messages', () => {
     const opened = await ana.post('/dms', { userId: ben.user.id });
     assert.equal(opened.status, 201);
     assert.equal(opened.body.dm.user.id, ben.user.id);
+    assert.equal(opened.body.dm.last, null, 'nothing said yet');
     const roomId = opened.body.dm.roomId;
     assert.equal((await ben.post('/dms', { userId: ana.user.id })).body.dm.roomId, roomId, 'one room per pair');
 
@@ -369,6 +370,9 @@ describe('direct messages', () => {
     assert.equal(benDms.length, 1);
     assert.equal(benDms[0].user.id, ana.user.id);
     assert.equal(benDms[0].unread, 1);
+    assert.equal(benDms[0].last.body, 'psst', 'the list shows the last thing said');
+    assert.equal(benDms[0].last.authorId, ana.user.id);
+    assert.ok(benDms[0].last.at);
     assert.deepEqual((await ben.get(`/rooms/${roomId}/messages`)).body.messages.map((m) => m.body), ['psst']);
 
     assert.equal((await stranger.get(`/rooms/${roomId}/messages`)).status, 404);

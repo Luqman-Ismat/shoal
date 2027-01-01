@@ -8,16 +8,33 @@ import path from 'node:path';
 const OPEN = 1;
 const SIGNAL_BYTES = 64 * 1024;
 const BUDGET = 600; // messages one person may send about voice in ten seconds
-const PING_KINDS = new Set(['danger', 'omw', 'assist', 'missing']);
+// The wheel's eight pings, top first and then clockwise, in the order lolPing ships them
+// (github.com/darrenprx/lolPing, MIT). The first four older names keep their meaning.
+const PING_KINDS = new Set(['danger', 'push', 'omw', 'allin', 'assist', 'needvision', 'missing', 'enemyvision']);
+const PING_SOUNDS = [...PING_KINDS, 'tick']; // one sound a ping, and the tick of the wheel
 const PING_BURST = 6; // pings one person may send in five seconds
 const PING_ART_BYTES = 256 * 1024;
-// A ping's picture is told by its first bytes, never by its name.
+const PING_SOUND_BYTES = 3 * 1024 * 1024;
+// A ping's picture or sound is told by its first bytes, never by its name.
 const PICTURES = [
   ['image/png', [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
   ['image/gif', [0x47, 0x49, 0x46, 0x38]],
   ['image/webp', [0x52, 0x49, 0x46, 0x46], [8, [0x57, 0x45, 0x42, 0x50]]],
 ];
+const SOUNDS = [
+  ['audio/wav', [0x52, 0x49, 0x46, 0x46], [8, [0x57, 0x41, 0x56, 0x45]]],
+  ['audio/ogg', [0x4f, 0x67, 0x67, 0x53]],
+  ['audio/mpeg', [0x49, 0x44, 0x33]], // an MP3 that opens with an ID3 tag
+];
+const HEAD_BYTES = 16;
 const starts = (bytes, at, want) => want.every((byte, index) => bytes[at + index] === byte);
+/** An MP3 with no tag in front: eleven set bits, then a version and a layer that exist. */
+const mp3Frame = (bytes) => bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0 && (bytes[1] & 0x18) !== 0x08 && (bytes[1] & 0x06) === 0x02;
+/** What kind of file these first bytes open, out of the kinds given, or null. */
+function typeOf(bytes, kinds) {
+  const type = kinds.find(([, head, more]) => starts(bytes, 0, head) && (!more || starts(bytes, more[0], more[1])))?.[0];
+  return type ?? (kinds === SOUNDS && mp3Frame(bytes) ? 'audio/mpeg' : null);
+}
 
 export function createVoice({ db, hub, config, roomAccess, roomAudience, personOf, has, P, ROOM_COLS }) {
   const rooms = new Map(); // roomId -> Map<userId, participant>
@@ -38,13 +55,13 @@ export function createVoice({ db, hub, config, roomAccess, roomAudience, personO
     if (room) hub.send(roomAudience(room), { type: 'voice.update', roomId, participants: list(roomId) });
   }
 
-  /** The caller's standing in a voice room, or null when there is no such room for them. */
+  /** The caller's standing in a room that can hold a call, or null when there is no such room for them. */
   function accessTo(userId, roomId) {
     try {
       const access = roomAccess(userId, roomId);
-      // Voice rooms of a space, and any direct conversation: those can always turn into a call.
-      if (access.room.parentId) return null;
-      return access.room.kind === 'voice' || !access.room.spaceId ? access : null;
+      // Every room is a place to write and a place to talk, and so is every direct conversation.
+      // Only a topic is not: it is a part of its room, and the room's call is where its people talk.
+      return access.room.parentId ? null : access;
     } catch {
       return null;
     }
@@ -83,12 +100,12 @@ export function createVoice({ db, hub, config, roomAccess, roomAudience, personO
     const { roomId } = event;
     const userId = ws.user.id;
     const access = Number.isInteger(roomId) ? accessTo(userId, roomId) : null;
-    if (!access) return fail(ws, 'not_found', 'There is no voice room here.');
+    if (!access) return fail(ws, 'not_found', 'There is no room here to talk in.');
     if (!has(access.perms, P.CONNECT)) return fail(ws, 'forbidden', 'You may not join voice in this room.');
     if (access.mutedUntil > Date.now()) return fail(ws, 'timed_out', 'You are timed out in this space, so you cannot join voice until it ends.');
     const already = where.get(userId);
     const others = (rooms.get(roomId)?.size ?? 0) - (already === roomId ? 1 : 0);
-    if (others >= config.maxVoice) return fail(ws, 'full', `This voice room is full. It holds ${config.maxVoice} people.`);
+    if (others >= config.maxVoice) return fail(ws, 'full', `The call in this room is full. It holds ${config.maxVoice} people.`);
     // One place at a time: joining here leaves any other room, and any other device.
     if (already !== undefined) remove(userId, 'moved');
 
@@ -170,31 +187,81 @@ export function createVoice({ db, hub, config, roomAccess, roomAudience, personO
     }
   }
 
-  // A server can show its own pictures for pings: danger, omw, assist and missing, each a
-  // .png, .gif or .webp in the pings folder. Kinds without a picture keep the drawn icon.
-  let art = { at: 0, found: new Map() };
-  function pingPictures() {
-    if (Date.now() - art.at < 5000) return art.found;
+  // A server can show its own pictures and play its own sounds for pings. Each is a file in the
+  // pings folder named after its ping: danger.png, danger.wav and so on, and tick.wav for the
+  // wheel. Pictures are .png, .webp or .gif; sounds are .wav, .ogg or .mp3. A ping without a
+  // picture keeps the drawn icon, and one without a sound keeps its few notes.
+  const own = {
+    picture: { names: [...PING_KINDS], exts: ['png', 'webp', 'gif'], kinds: PICTURES, cap: PING_ART_BYTES, at: 0, found: new Map() },
+    sound: { names: PING_SOUNDS, exts: ['wav', 'ogg', 'mp3'], kinds: SOUNDS, cap: PING_SOUND_BYTES, at: 0, found: new Map() },
+  };
+
+  /** The first bytes of a file, without reading the rest. */
+  function headOf(file) {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const bytes = Buffer.alloc(HEAD_BYTES);
+      return bytes.subarray(0, fs.readSync(fd, bytes, 0, HEAD_BYTES, 0));
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  /** Which pings have a file of this sort: name -> { file, type, version }. Looked up again every few seconds. */
+  function ownFiles(sort) {
+    const set = own[sort];
+    if (Date.now() - set.at < 5000) return set.found;
     const found = new Map();
-    for (const kind of config.pingsDir ? PING_KINDS : []) {
-      for (const ext of ['png', 'webp', 'gif']) {
+    for (const name of config.pingsDir ? set.names : []) {
+      for (const ext of set.exts) {
         try {
-          const file = path.join(config.pingsDir, `${kind}.${ext}`);
+          const file = path.join(config.pingsDir, `${name}.${ext}`);
           const stat = fs.statSync(file);
-          if (!stat.isFile() || stat.size > PING_ART_BYTES) continue;
-          const bytes = fs.readFileSync(file);
-          const type = PICTURES.find(([, head, more]) => starts(bytes, 0, head) && (!more || starts(bytes, more[0], more[1])))?.[0];
+          if (!stat.isFile() || stat.size > set.cap) continue;
+          const type = typeOf(headOf(file), set.kinds);
           if (!type) continue;
-          found.set(kind, { bytes, type, version: Math.round(stat.mtimeMs).toString(36) });
+          found.set(name, { file, type, version: `${Math.round(stat.mtimeMs).toString(36)}${stat.size.toString(36)}` });
           break;
-        } catch { /* no picture of this kind */ }
+        } catch { /* no file of this name */ }
       }
     }
-    art = { at: Date.now(), found };
+    set.at = Date.now();
+    set.found = found;
     return found;
   }
-  /** Where a browser fetches each ping's picture, for the kinds that have one. */
-  const pingArt = () => Object.fromEntries([...pingPictures()].map(([kind, picture]) => [kind, `/api/pings/${kind}?v=${picture.version}`]));
+
+  /** Sends one of those files, checked once more as it is read, in a way no browser will run or guess at. */
+  function sendOwn(ctx, sort, HttpError, missing) {
+    const set = own[sort];
+    const entry = ownFiles(sort).get(ctx.params.kind);
+    let bytes = null;
+    try {
+      if (entry) bytes = fs.readFileSync(entry.file);
+    } catch { /* it went away since it was found */ }
+    if (!bytes || bytes.length > set.cap || typeOf(bytes, set.kinds) !== entry.type) throw new HttpError(404, 'not_found', missing);
+    ctx.res.writeHead(200, {
+      'Content-Type': entry.type,
+      'Content-Length': bytes.length,
+      'Cache-Control': 'private, max-age=604800',
+      'Accept-Ranges': 'none',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+    });
+    ctx.res.end(bytes);
+    ctx.raw = true;
+  }
+
+  const links = (sort, tail) => Object.fromEntries([...ownFiles(sort)].map(([name, entry]) => [name, `/api/pings/${name}${tail}?v=${entry.version}`]));
+  /**
+   * Where a browser fetches this server's own picture for each ping that has one, by the ping's
+   * name. Where the server has sounds too, `sounds` holds theirs the same way, with `tick` for
+   * the wheel. Older clients read the names they know and pass over the rest.
+   */
+  function pingArt() {
+    const art = links('picture', '');
+    const sounds = links('sound', '/sound');
+    return Object.keys(sounds).length ? { ...art, sounds } : art;
+  }
 
   /** Something a connection sent about voice. Returns false when the message is not about voice. */
   function handle(ws, event) {
@@ -263,7 +330,7 @@ export function createVoice({ db, hub, config, roomAccess, roomAudience, personO
       const actor = spaceAccess(ctx.user.id, access.room.spaceId);
       allow(actor.perms, P.VOICE_MODERATE);
       const p = rooms.get(roomId)?.get(userId);
-      if (!p) throw new HttpError(404, 'not_in_voice', 'That person is not in this voice room.');
+      if (!p) throw new HttpError(404, 'not_in_voice', 'That person is not in the call in this room.');
       if (userId !== ctx.user.id) {
         const member = acl.member(access.room.spaceId, userId);
         if (member && actor.rank <= acl.rankOf(access.room.spaceId, member, actor.rules)) {
@@ -273,19 +340,8 @@ export function createVoice({ db, hub, config, roomAccess, roomAudience, personO
       return { room: access.room, p };
     }
 
-    route('GET', '/pings/:kind', (ctx) => {
-      const picture = pingPictures().get(ctx.params.kind);
-      if (!picture) throw new HttpError(404, 'not_found', 'This server has no picture for that ping.');
-      ctx.res.writeHead(200, {
-        'Content-Type': picture.type,
-        'Content-Length': picture.bytes.length,
-        'Cache-Control': 'private, max-age=604800',
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; sandbox",
-      });
-      ctx.res.end(picture.bytes);
-      ctx.raw = true;
-    });
+    route('GET', '/pings/:kind', (ctx) => sendOwn(ctx, 'picture', HttpError, 'This server has no picture for that ping.'));
+    route('GET', '/pings/:kind/sound', (ctx) => sendOwn(ctx, 'sound', HttpError, 'This server has no sound for that ping.'));
 
     // Silenced: everyone's browser stops playing this person, and their own stops sending.
     route('PUT', '/rooms/:id/voice/:userId', async (ctx) => {
@@ -308,5 +364,8 @@ export function createVoice({ db, hub, config, roomAccess, roomAudience, personO
     });
   }
 
-  return { handle, drop, recheck, closeRoom, snapshot, pingArt, routes, stop: () => clearInterval(timer) };
+  /** How many people are in a room's call right now. */
+  const count = (roomId) => rooms.get(roomId)?.size ?? 0;
+
+  return { handle, drop, recheck, closeRoom, snapshot, pingArt, routes, count, stop: () => clearInterval(timer) };
 }

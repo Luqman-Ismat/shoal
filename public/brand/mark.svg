@@ -1,26 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Harmonize">
 <title>Harmonize</title>
-<defs>
-<path id="hm-a" d="M96 96A48 48 0 0 1 192 96V168A40 40 0 0 0 232 208H280A136 136 0 0 1 416 344V416A48 48 0 0 1 320 416V344A40 40 0 0 0 280 304H232A136 136 0 0 1 96 168Z"/>
-<path id="hm-b" d="M416 96A48 48 0 0 0 320 96V168A40 40 0 0 1 280 208H232A136 136 0 0 0 96 344V416A48 48 0 0 0 192 416V344A40 40 0 0 1 232 304H280A136 136 0 0 0 416 168Z"/>
-<clipPath id="hm-ca"><use href="#hm-a"/></clipPath>
-<clipPath id="hm-cb"><use href="#hm-b"/></clipPath>
-<linearGradient id="hm-green" gradientUnits="userSpaceOnUse" x1="110" y1="60" x2="400" y2="450"><stop offset="0" stop-color="#22b98a"/><stop offset="1" stop-color="#0b5d43"/></linearGradient>
-<linearGradient id="hm-gold" gradientUnits="userSpaceOnUse" x1="400" y1="60" x2="110" y2="450"><stop offset="0" stop-color="#e8b95c"/><stop offset="1" stop-color="#b8842c"/></linearGradient>
-<linearGradient id="hm-meet" gradientUnits="userSpaceOnUse" x1="160" y1="200" x2="350" y2="310"><stop offset="0" stop-color="#f3e7ae"/><stop offset="1" stop-color="#c3d889"/></linearGradient>
-<linearGradient id="hm-rim" gradientUnits="userSpaceOnUse" x1="96" y1="48" x2="416" y2="464"><stop offset="0" stop-color="#fff" stop-opacity="0.95"/><stop offset="0.45" stop-color="#fff" stop-opacity="0.16"/><stop offset="1" stop-color="#fff" stop-opacity="0.55"/></linearGradient>
-<filter id="hm-frost" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="7"/></filter>
-</defs>
-<use href="#hm-b" fill="url(#hm-gold)" opacity=".94"/>
-<g clip-path="url(#hm-cb)">
-<use href="#hm-b" fill="none" stroke="#fff" stroke-width="20" opacity=".2" filter="url(#hm-frost)"/>
-<use href="#hm-a" y="8" fill="#0a2a1e" opacity=".3" filter="url(#hm-frost)"/>
-<use href="#hm-b" fill="none" stroke="url(#hm-rim)" stroke-width="7"/>
-</g>
-<use href="#hm-a" fill="url(#hm-green)" opacity=".93"/>
-<g clip-path="url(#hm-ca)">
-<use href="#hm-b" fill="url(#hm-meet)" opacity=".95" filter="url(#hm-frost)"/>
-<use href="#hm-a" fill="none" stroke="#fff" stroke-width="20" opacity=".2" filter="url(#hm-frost)"/>
-<use href="#hm-a" fill="none" stroke="url(#hm-rim)" stroke-width="7"/>
-</g>
+<path fill="#12a574" fill-rule="evenodd" d="M96 48L192 48L192 208L360 208L416 264L416 464L320 464L320 304L152 304L96 248ZM256 228L284 256L256 284L228 256Z"/>
+<path fill="#8f9936" d="M320 48L416 48L416 235.72L368.28 188L320 188ZM192 464L96 464L96 276.28L143.72 324L192 324Z"/>
 </svg>

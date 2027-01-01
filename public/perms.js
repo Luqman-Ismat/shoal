@@ -22,15 +22,17 @@ export const P = {
   CONNECT: 1 << 17,
   VIDEO: 1 << 18,
   VOICE_MODERATE: 1 << 19,
+  COMMANDS: 1 << 20,
+  COMMANDS_READ: 1 << 21,
 };
 
-export const ALL = (1 << 20) - 1;
+export const ALL = (1 << 22) - 1;
 
 /** What everyone in a new space may do. */
-export const DEFAULT_EVERYONE = P.VIEW | P.SEND | P.REACT | P.ATTACH | P.THREADS | P.INVITE | P.CONNECT | P.VIDEO;
+export const DEFAULT_EVERYONE = P.VIEW | P.SEND | P.REACT | P.ATTACH | P.THREADS | P.INVITE | P.CONNECT | P.VIDEO | P.COMMANDS | P.COMMANDS_READ;
 
 /** The permissions one room may grant or take away. The rest belong to the whole space. */
-export const ROOM_BITS = P.VIEW | P.SEND | P.REACT | P.ATTACH | P.THREADS | P.MENTION_ALL | P.PIN | P.MANAGE_MESSAGES | P.CONNECT | P.VIDEO;
+export const ROOM_BITS = P.VIEW | P.SEND | P.REACT | P.ATTACH | P.THREADS | P.MENTION_ALL | P.PIN | P.MANAGE_MESSAGES | P.CONNECT | P.VIDEO | P.COMMANDS | P.COMMANDS_READ;
 
 /** What both people in a direct conversation may do. */
 export const DM_PERMS = P.VIEW | P.SEND | P.REACT | P.ATTACH | P.PIN | P.CONNECT | P.VIDEO;
@@ -42,20 +44,22 @@ export const PERMISSIONS = [
   { bit: P.REACT, key: 'react', label: 'Add reactions', hint: 'React to messages with emoji.', room: true },
   { bit: P.ATTACH, key: 'attach', label: 'Attach files', hint: 'Send pictures, video, audio and other files.', room: true },
   { bit: P.THREADS, key: 'threads', label: 'Start threads', hint: 'Open a side conversation on a message.', room: true },
-  { bit: P.CONNECT, key: 'connect', label: 'Join voice', hint: 'Join voice rooms, talk and listen.', room: true },
-  { bit: P.VIDEO, key: 'video', label: 'Share camera and screen', hint: 'Turn on a camera or share a screen in voice rooms.', room: true },
+  { bit: P.CONNECT, key: 'connect', label: 'Join voice', hint: 'Join voice in a room, talk and listen. Take it away in one room to make that room text only.', room: true },
+  { bit: P.VIDEO, key: 'video', label: 'Share camera and screen', hint: 'Turn on a camera or share a screen in a call.', room: true },
+  { bit: P.COMMANDS, key: 'commands', label: 'Use commands', hint: 'Run the commands of the servers this space has connected.', room: true },
+  { bit: P.COMMANDS_READ, key: 'commandsRead', label: 'Let commands read the room', hint: 'Run the commands that are sent the recent messages of the room. Which commands those are is set where the server is connected.', room: true },
   { bit: P.INVITE, key: 'invite', label: 'Invite people', hint: 'Make invite links.' },
   { bit: P.MENTION_ALL, key: 'mentionAll', label: 'Call on everyone', hint: 'Use @everyone and @here.', room: true },
   { bit: P.PIN, key: 'pin', label: 'Pin messages', hint: 'Pin and unpin messages.', room: true },
   { bit: P.MANAGE_MESSAGES, key: 'manageMessages', label: 'Manage messages', hint: 'Delete other people\'s messages, close and delete threads, and post through slow mode.', room: true },
   { bit: P.TIMEOUT, key: 'timeout', label: 'Time people out', hint: 'Stop a member posting for a while.' },
-  { bit: P.VOICE_MODERATE, key: 'voiceModerate', label: 'Moderate voice', hint: 'Silence people in voice rooms and take them out of a call.' },
+  { bit: P.VOICE_MODERATE, key: 'voiceModerate', label: 'Moderate voice', hint: 'Silence people in a call and take them out of it.' },
   { bit: P.KICK, key: 'kick', label: 'Remove people', hint: 'Remove a member. They can come back with an invite.' },
   { bit: P.BAN, key: 'ban', label: 'Ban people', hint: 'Remove someone and stop them coming back.' },
   { bit: P.MANAGE_ROOMS, key: 'manageRooms', label: 'Manage rooms', hint: 'Create, edit, arrange and delete rooms and categories.' },
   { bit: P.MANAGE_EMOJI, key: 'manageEmoji', label: 'Manage emoji', hint: 'Add, rename and remove the custom emoji of this space.' },
   { bit: P.MANAGE_ROLES, key: 'manageRoles', label: 'Manage roles', hint: 'Create and edit roles below their own, give them to people, and set room permissions.' },
-  { bit: P.MANAGE_SPACE, key: 'manageSpace', label: 'Manage the space', hint: 'Rename the space, see and revoke invites, read the audit log.' },
+  { bit: P.MANAGE_SPACE, key: 'manageSpace', label: 'Manage the space', hint: 'Rename the space, see and revoke invites, read the audit log, connect servers for commands, say what commands may read, set timers.' },
   { bit: P.ADMIN, key: 'admin', label: 'Administrator', hint: 'Everything, in every room. Room permissions cannot take it away.' },
 ];
 
